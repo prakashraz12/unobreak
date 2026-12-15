@@ -7,6 +7,7 @@ import type {
   GameAction,
   GameEvent,
   PlayerView,
+  UnoRules,
 } from '@repo/game-engine';
 import { usePopUpToaster } from '../components/pop-up-toaster';
 import { useLoggedInUser } from '../providers/loggedin-user';
@@ -22,6 +23,9 @@ export interface ServerGamePayload {
   canDraw: boolean;
   canPass: boolean;
   canChallenge: boolean;
+  canCatch: boolean;
+  canCallUnoLate: boolean;
+  rules: UnoRules;
   totalGameTime: number | null;
   turnTimeLimit: number | null;
 
@@ -31,9 +35,11 @@ export interface ServerGamePayload {
     avatarId: number;
     image: string | null;
     team: number | null;
+    left: boolean;
   }[];
   events: GameEvent[];
   autoPlayed: string[];
+  rematch: { votes: string[]; needed: string[] };
   /** Monotonic server version — older payloads are dropped. */
   version: number;
   serverNow: number;
@@ -159,6 +165,37 @@ const useServerGame = (sessionId: number, paused = false) => {
               { type: 'info' },
             );
             break;
+          case 'unoCaught':
+            triggerToast(
+              event.targetId === humanId
+                ? `${nameOf(event.catcherId)} caught you! +${event.count}`
+                : event.catcherId === humanId
+                  ? `Caught ${nameOf(event.targetId)}! +${event.count}`
+                  : `${nameOf(event.catcherId)} caught ${nameOf(event.targetId)}!`,
+              { type: 'info' },
+            );
+            break;
+          case 'jumpIn':
+            triggerToast(`${nameOf(event.playerId)} jumped in!`, {
+              type: 'info',
+            });
+            break;
+          case 'handsSwapped':
+            triggerToast(
+              event.targetId === humanId
+                ? `${nameOf(event.playerId)} swapped hands with you!`
+                : `${nameOf(event.playerId)} swapped hands with ${nameOf(event.targetId)}`,
+              { type: 'info' },
+            );
+            break;
+          case 'handsRotated':
+            triggerToast('Everyone passed their hand on!', { type: 'info' });
+            break;
+          case 'handsShuffled':
+            triggerToast(`${nameOf(event.playerId)} shuffled all hands!`, {
+              type: 'info',
+            });
+            break;
           case 'turnTimeout':
             break;
         }
@@ -256,16 +293,35 @@ const useServerGame = (sessionId: number, paused = false) => {
   const turnTimeout = useCallback(() => {}, []);
 
   const play = useCallback(
-    (cardId: string, chosenColor?: Color) =>
+    (cardId: string, chosenColor?: Color, swapWith?: string) =>
       void send({
         type: 'play',
         playerId: humanId,
         cardId,
         chosenColor,
+        swapWith,
         callUno: unoCalled,
       }),
     [send, humanId, unoCalled],
   );
+
+  const [votedRematch, setVotedRematch] = useState(false);
+  const status = payload?.view.status;
+  useEffect(() => {
+    if (status === 'playing') setVotedRematch(false);
+  }, [status]);
+
+  const voteRematch = useCallback(() => {
+    if (!socket) return;
+    setVotedRematch(true);
+    socket
+      .timeout(ACK_TIMEOUT_MS)
+      .emitWithAck('game:rematch', { sessionId: sessionRef.current })
+      .catch(() => {
+        setVotedRematch(false);
+        triggerToast('Could not vote for a rematch', { type: 'error' });
+      });
+  }, [socket, triggerToast]);
 
   return useMemo(() => {
     if (!payload) return null;
@@ -290,6 +346,17 @@ const useServerGame = (sessionId: number, paused = false) => {
       canDraw: gated(payload.canDraw),
       canPass: gated(payload.canPass),
       canChallenge: gated(payload.canChallenge),
+      canCatch: !paused && payload.canCatch,
+      canCallUnoLate: !paused && payload.canCallUnoLate,
+      catchUno: () => void send({ type: 'catch', playerId: humanId }),
+      callUnoLate: () => void send({ type: 'callUno', playerId: humanId }),
+      rules: payload.rules,
+      rematch: {
+        voted: votedRematch || payload.rematch.votes.includes(humanId),
+        votes: payload.rematch.votes.length,
+        total: payload.rematch.votes.length + payload.rematch.needed.length,
+        onVote: voteRematch,
+      },
       unoCalled,
       colorPick,
       unoCall,
@@ -321,6 +388,8 @@ const useServerGame = (sessionId: number, paused = false) => {
     send,
     humanId,
     restart,
+    votedRematch,
+    voteRematch,
   ]);
 };
 

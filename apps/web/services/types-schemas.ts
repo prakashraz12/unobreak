@@ -107,6 +107,12 @@ export type Match = {
   partnerId: number | null;
   /** The ticket's creator (users.id); null only on legacy rows. */
   creatorId: number | null;
+  /** Custom lobbies: the host's house rules; null = default online rules. */
+  houseRules: {
+    toggles: Partial<Record<string, boolean>>;
+    totalGameTime?: number;
+    turnTimeLimit?: number;
+  } | null;
   /**
    * Custom-lobby seat layout: user pk (or null = bot) per seat; null = FFA.
    */

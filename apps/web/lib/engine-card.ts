@@ -8,6 +8,8 @@ const ACTION_VALUES: Record<string, ActionType> = {
   draw2: 'draw-two',
   wild: 'wild',
   wild4: 'wild-draw-four',
+  skipAll: 'skip-all',
+  shuffle: 'shuffle-hands',
 };
 
 export const toCardBaseProps = (

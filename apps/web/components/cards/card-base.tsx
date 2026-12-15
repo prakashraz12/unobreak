@@ -143,6 +143,52 @@ const ReverseIcon = () => (
   </g>
 );
 
+/** Skip-All: the skip sign with a ring of "everyone" ticks. */
+const SkipAllIcon = ({ corner }: { corner: boolean }) =>
+  corner ? (
+    <Label text="ALL" size={56} />
+  ) : (
+    <g>
+      <g transform="scale(0.8)">
+        <SkipIcon />
+      </g>
+      {[0, 90, 180, 270].map((a) => (
+        <circle
+          key={a}
+          cx={0}
+          cy={-46}
+          r={7}
+          fill="#fff"
+          stroke={OUTLINE}
+          strokeWidth={4}
+          transform={`rotate(${a + 45})`}
+        />
+      ))}
+    </g>
+  );
+
+/** Shuffle-Hands: two crossing arrows over the wild oval. */
+const ShuffleIcon = () => (
+  <g
+    fill="none"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    transform="scale(0.9)"
+  >
+    {[
+      { c: OUTLINE, w: 16 },
+      { c: '#fff', w: 8 },
+    ].map(({ c, w }) => (
+      <g key={c} stroke={c} strokeWidth={w}>
+        <path d="M-30,-18 C-6,-18 6,18 30,18" />
+        <path d="M-30,18 C-6,18 6,-18 30,-18" />
+        <path d="M20,8 L30,18 L20,28" />
+        <path d="M20,-28 L30,-18 L20,-8" />
+      </g>
+    ))}
+  </g>
+);
+
 const Glyph = ({
   value,
   fill,
@@ -189,6 +235,17 @@ const Glyph = ({
       );
     case 'wild':
       return <WildOval clipId={clipId} />;
+    case 'skip-all':
+      return <SkipAllIcon corner={corner} />;
+    case 'shuffle-hands':
+      return corner ? (
+        <ShuffleIcon />
+      ) : (
+        <g>
+          <WildOval clipId={clipId} />
+          <ShuffleIcon />
+        </g>
+      );
     case 'wild-draw-four':
       return corner ? (
         <Label text="+4" size={80} />

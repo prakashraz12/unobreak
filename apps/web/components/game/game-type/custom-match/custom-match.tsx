@@ -17,6 +17,12 @@ import { NamePill } from '../../game-ui/matchmaking-screen';
 import type { Match, User } from '../../../../services/types-schemas';
 import useSoloMatch from '../solo-player/use-solo-match';
 import useInviteCooldown from '../../../../hooks/use-invite-cooldown';
+import type { HouseRules } from '@repo/game-engine';
+import { KitButton } from '../../../ui/game-kit';
+import HouseRulesPanel, {
+  DEFAULT_HOUSE_RULES,
+  HouseRuleTags,
+} from './house-rules-panel';
 
 const ACK_TIMEOUT_MS = 10_000;
 const SEATS = 4;
@@ -45,6 +51,23 @@ const CustomMatch = ({
   const { secondsLeft, startCooldown } = useInviteCooldown();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [starting, setStarting] = useState<number | null>(null);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  // Optimistic copy so toggles feel instant; the server echo replaces it.
+  const [draftRules, setDraftRules] = useState<HouseRules | null>(null);
+  const houseRules: HouseRules =
+    draftRules ??
+    (match?.houseRules as HouseRules | null) ??
+    DEFAULT_HOUSE_RULES;
+  const saveRules = (next: HouseRules) => {
+    setDraftRules(next);
+    void emit(
+      'match:rules',
+      { matchId, rules: next },
+      'Could not save house rules',
+    ).then((saved) => {
+      if (saved === undefined) setDraftRules(null);
+    });
+  };
 
   const players = useMemo(() => match?.players ?? [], [match]);
   // creatorId is authoritative; players[0] is only a legacy fallback (the
@@ -89,6 +112,14 @@ const CustomMatch = ({
       seats: [user.id, players[1]?.id ?? null],
     });
   }, [duel, socket, isHost, matchId]);
+
+  const rulesSeeded = useRef(false);
+  useEffect(() => {
+    if (!isHost || matchId === null || rulesSeeded.current || !socket) return;
+    if (match?.houseRules) return;
+    rulesSeeded.current = true;
+    void emit('match:rules', { matchId, rules: DEFAULT_HOUSE_RULES });
+  }, [isHost, matchId, socket, match?.houseRules]);
 
   useSocketEvent('game:started', ({ sessionId }: { sessionId: number }) => {
     setStarting(sessionId);
@@ -246,8 +277,16 @@ const CustomMatch = ({
 
   const footer = (
     <div className="flex flex-col items-center gap-3">
+      <HouseRuleTags rules={houseRules} />
       {isHost ? (
         <>
+          <KitButton
+            variant="gold"
+            size="xs"
+            onClick={() => setRulesOpen(true)}
+          >
+            House rules
+          </KitButton>
           {!duel && (
             <div className="flex gap-2">
               {(
@@ -331,6 +370,13 @@ const CustomMatch = ({
           className="absolute left-[3%] top-[3%]"
         />
       </div>
+
+      <HouseRulesPanel
+        open={rulesOpen && isHost}
+        rules={houseRules}
+        onChange={saveRules}
+        onClose={() => setRulesOpen(false)}
+      />
 
       <AnimatePresence>
         {pickerOpen && (
