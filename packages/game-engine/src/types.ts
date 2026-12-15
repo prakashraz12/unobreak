@@ -17,7 +17,11 @@ export type CardValue =
   | 'reverse'
   | 'draw2'
   | 'wild'
-  | 'wild4';
+  | 'wild4'
+  /** House rule "special cards": every other player loses a turn. */
+  | 'skipAll'
+  /** House rule "special cards": wild that reshuffles and re-deals all hands. */
+  | 'shuffle';
 
 export interface Card {
   id: string;
@@ -52,6 +56,12 @@ export interface GameState {
   pendingDraw: PendingDraw | null;
 
   drawnCardId: string | null;
+  /**
+   * A player who went down to one card without calling UNO (catch-UNO
+   * rule). Anyone else may catch them until the next turn action; they can
+   * still save themselves by calling late. Absent on legacy states.
+   */
+  unoExposed?: string | null;
   status: 'playing' | 'finished';
   winnerId: string | null;
   seed: number;
@@ -64,11 +74,17 @@ export type GameAction =
       cardId: string;
       chosenColor?: Color;
       callUno?: boolean;
+      /** 7-0 rule: whose hand to swap with when playing a 7. */
+      swapWith?: string;
     }
   | { type: 'draw'; playerId: string }
   | { type: 'pass'; playerId: string }
   | { type: 'challenge'; playerId: string }
-  | { type: 'timeout'; playerId: string };
+  | { type: 'timeout'; playerId: string }
+  /** Catch-UNO: point out a player who forgot to call UNO. Any time. */
+  | { type: 'catch'; playerId: string }
+  /** Catch-UNO: the exposed player calls UNO late, before being caught. */
+  | { type: 'callUno'; playerId: string };
 
 export type GameEvent =
   | { type: 'cardPlayed'; playerId: string; card: Card; chosenColor?: Color }
@@ -85,7 +101,13 @@ export type GameEvent =
   | { type: 'directionChanged'; direction: 1 | -1 }
   | { type: 'turnSkipped'; playerId: string }
   | { type: 'turnChanged'; playerId: string }
-  | { type: 'gameOver'; winnerId: string; winningTeam: number | null };
+  | { type: 'gameOver'; winnerId: string; winningTeam: number | null }
+  | { type: 'unoExposed'; playerId: string }
+  | { type: 'unoCaught'; catcherId: string; targetId: string; count: number }
+  | { type: 'jumpIn'; playerId: string }
+  | { type: 'handsSwapped'; playerId: string; targetId: string }
+  | { type: 'handsRotated'; direction: 1 | -1 }
+  | { type: 'handsShuffled'; playerId: string };
 
 export type ActionResult =
   | { ok: true; state: GameState; events: GameEvent[] }

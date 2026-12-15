@@ -9,6 +9,8 @@ export interface PlayerView {
   direction: 1 | -1;
   pendingDraw: PendingDraw | null;
   drawnCardId: string | null;
+  /** Catch-UNO: who is currently catchable (forgot to call UNO). */
+  unoExposed: string | null;
 
   myTeam: number | null;
 
@@ -45,6 +47,7 @@ export function getPlayerView(state: GameState, playerId: string): PlayerView {
     direction: state.direction,
     pendingDraw: state.pendingDraw,
     drawnCardId: state.drawnCardId,
+    unoExposed: state.unoExposed ?? null,
     myTeam,
     hand: me.hand,
     partner: partnerState
