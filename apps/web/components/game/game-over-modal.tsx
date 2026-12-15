@@ -210,6 +210,15 @@ interface GameOverModalProps {
   winnerName: string;
   winnerAvatar: { avatarId: number; image?: string | null };
   onHome: () => void;
+  /** Where Return goes, when not home (e.g. the tournament bracket). */
+  homeLabel?: string;
+  /** Online games: vote for a rematch instead of going home. */
+  rematch?: {
+    voted: boolean;
+    votes: number;
+    total: number;
+    onVote: () => void;
+  };
 }
 
 const GameOverModal = ({
@@ -217,9 +226,13 @@ const GameOverModal = ({
   winnerName,
   winnerAvatar,
   onHome,
+  homeLabel,
+  rematch,
 }: GameOverModalProps) => {
   const reducedMotion = useReducedMotion();
-  const [secondsLeft, setSecondsLeft] = useState(5);
+  // Online games leave time to vote for a rematch.
+  const [secondsLeft, setSecondsLeft] = useState(rematch ? 15 : 5);
+  const waiting = rematch?.voted ?? false;
   const [size, setSize] = useState({ w: 0, h: 0 });
   const homeFiredRef = useRef(false);
 
@@ -235,12 +248,14 @@ const GameOverModal = ({
   onHomeRef.current = onHome;
 
   useEffect(() => {
+    // Once you've voted for a rematch, wait for the others instead.
+    if (waiting) return;
     const id = setInterval(
       () => setSecondsLeft((s) => Math.max(0, s - 1)),
       1000,
     );
     return () => clearInterval(id);
-  }, []);
+  }, [waiting]);
 
   useEffect(() => {
     if (secondsLeft > 0 || homeFiredRef.current) return;
@@ -385,17 +400,33 @@ const GameOverModal = ({
           <p className="max-w-[320px] text-center font-sans text-lg font-extrabold leading-snug text-[#ffc93c]">
             {subtitle}
             <br />
-            Returning home in {secondsLeft}s
+            {waiting
+              ? `Waiting for rematch votes ${rematch!.votes}/${rematch!.total}`
+              : homeLabel
+                ? `Back to the ${homeLabel.toLowerCase()} in ${secondsLeft}s`
+                : `Returning home in ${secondsLeft}s`}
           </p>
 
-          <div className="mt-11.5 flex items-center">
+          <div className="mt-11.5 flex items-center gap-4">
             <button
               type="button"
               onClick={onHome}
               className="relative h-11.25 w-31.5 overflow-hidden isolate rounded-xl border-2 border-[#2b8f12] bg-linear-to-b from-[#9cf24f] to-[#43c21f] font-display text-[22px] font-black text-white shadow-[inset_0_-4px_0_#2b8f12,0_4px_10px_rgba(0,0,0,0.35)] outline-none transition-transform duration-150 [-webkit-text-stroke:3px_#1e6b0c] [paint-order:stroke_fill] before:absolute before:inset-x-0 before:top-0 before:h-1/2 before:bg-linear-to-b before:-z-10 before:from-white/50 before:to-white/0 hover:scale-105 active:translate-y-px"
             >
-              Return
+              {homeLabel ?? 'Return'}
             </button>
+            {rematch && (
+              <button
+                type="button"
+                onClick={rematch.onVote}
+                disabled={rematch.voted}
+                className="relative h-11.25 min-w-31.5 overflow-hidden isolate rounded-xl border-2 border-[#0e4a9e] bg-linear-to-b from-[#4fb0ff] to-[#1769d6] px-3 font-display text-[22px] font-black text-white shadow-[inset_0_-4px_0_#0e4a9e,0_4px_10px_rgba(0,0,0,0.35)] outline-none transition-transform duration-150 [-webkit-text-stroke:3px_#0b3a7a] [paint-order:stroke_fill] before:absolute before:inset-x-0 before:top-0 before:h-1/2 before:bg-linear-to-b before:-z-10 before:from-white/50 before:to-white/0 hover:scale-105 active:translate-y-px disabled:cursor-default disabled:opacity-80 disabled:hover:scale-100"
+              >
+                {rematch.voted
+                  ? `Ready ${rematch.votes}/${rematch.total}`
+                  : 'Rematch'}
+              </button>
+            )}
           </div>
         </motion.div>
       </div>

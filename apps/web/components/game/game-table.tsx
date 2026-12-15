@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { LeaderboardButton, MissionsButton } from '../progress/menu-buttons';
 import SettingsButton from '@repo/ui/settings-button';
 import UserAvatar from '../avatars/user-avatar';
 import { AVATARS } from '../avatars/presets';
@@ -182,6 +183,8 @@ const GameTableContent = () => {
                 )}
               </button>
             </div>
+            <MissionsButton onClick={() => openSheet('missions')} />
+            <LeaderboardButton onClick={() => openSheet('leaderboard')} />
             <SettingsButton onClick={() => openSheet('settings')} />
           </div>
         </div>
@@ -191,6 +194,7 @@ const GameTableContent = () => {
           onFriends={() => setTeam(true)}
           onCustom={() => setCustom(true)}
           onDuel={() => setDuel(true)}
+          onTournament={() => router.push('/tournament/new')}
           soloLoading={false}
         />
       </div>

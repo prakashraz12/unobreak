@@ -16,11 +16,21 @@ import SettingsSheet from '../components/ui/settings-sheet';
 import Users from '../components/users-sheet/users';
 import UsersSheetTrigger from '../components/users-sheet/users-trigger';
 import ChatMessageToaster from '../components/chat-message-toast';
+import {
+  LeaderboardSheet,
+  MissionsSheet,
+} from '../components/progress/progress-sheets';
 import { useFriendRequests } from './friend-request-provider';
 
 const SHEETS = {
   settings: { side: 'right', content: <SettingsSheet />, hideClose: false },
   users: { side: 'left', content: <Users />, hideClose: true },
+  leaderboard: {
+    side: 'right',
+    content: <LeaderboardSheet />,
+    hideClose: false,
+  },
+  missions: { side: 'right', content: <MissionsSheet />, hideClose: false },
 } satisfies Record<
   string,
   {

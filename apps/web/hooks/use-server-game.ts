@@ -7,6 +7,7 @@ import type {
   GameAction,
   GameEvent,
   PlayerView,
+  UnoRules,
 } from '@repo/game-engine';
 import { usePopUpToaster } from '../components/pop-up-toaster';
 import { useLoggedInUser } from '../providers/loggedin-user';
@@ -22,6 +23,9 @@ export interface ServerGamePayload {
   canDraw: boolean;
   canPass: boolean;
   canChallenge: boolean;
+  canCatch: boolean;
+  canCallUnoLate: boolean;
+  rules: UnoRules;
   totalGameTime: number | null;
   turnTimeLimit: number | null;
 
@@ -31,9 +35,18 @@ export interface ServerGamePayload {
     avatarId: number;
     image: string | null;
     team: number | null;
+    left: boolean;
   }[];
   events: GameEvent[];
   autoPlayed: string[];
+  rematch: { votes: string[]; needed: string[] };
+  /** Tournament round: no rematch, game-over returns to the bracket. */
+  tournamentId: string | null;
+  /** Monotonic server version — older payloads are dropped. */
+  version: number;
+  serverNow: number;
+  gameEndsAt: number | null;
+  turnEndsAt: number | null;
 }
 
 const useServerGame = (sessionId: number, paused = false) => {
@@ -42,6 +55,8 @@ const useServerGame = (sessionId: number, paused = false) => {
   const { triggerToast } = usePopUpToaster();
   const humanId = String(user.id);
   const [payload, setPayload] = useState<ServerGamePayload | null>(null);
+  /** localClock - serverClock, measured on each payload's arrival. */
+  const [clockOffset, setClockOffset] = useState(0);
   const [unoCalled, setUnoCalled] = useState(false);
   const [unoCall, setUnoCall] = useState<{
     playerId: string;
@@ -63,6 +78,22 @@ const useServerGame = (sessionId: number, paused = false) => {
   } | null>(null);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
+  /**
+   * Highest server version rendered. Broadcasts, the initial load and the
+   * restart ack race each other; without this a late ack could rewind the
+   * table to an older state.
+   */
+  const versionRef = useRef(0);
+  const accept = useCallback((p: ServerGamePayload) => {
+    if (p.sessionId !== sessionRef.current) return false;
+    if (p.version < versionRef.current) return false;
+    versionRef.current = p.version;
+    if (typeof p.serverNow === 'number') {
+      setClockOffset(Date.now() - p.serverNow);
+    }
+    setPayload(p);
+    return true;
+  }, []);
 
   const bots = useMemo<BotInfo[]>(() => {
     if (!payload) return [];
@@ -136,6 +167,37 @@ const useServerGame = (sessionId: number, paused = false) => {
               { type: 'info' },
             );
             break;
+          case 'unoCaught':
+            triggerToast(
+              event.targetId === humanId
+                ? `${nameOf(event.catcherId)} caught you! +${event.count}`
+                : event.catcherId === humanId
+                  ? `Caught ${nameOf(event.targetId)}! +${event.count}`
+                  : `${nameOf(event.catcherId)} caught ${nameOf(event.targetId)}!`,
+              { type: 'info' },
+            );
+            break;
+          case 'jumpIn':
+            triggerToast(`${nameOf(event.playerId)} jumped in!`, {
+              type: 'info',
+            });
+            break;
+          case 'handsSwapped':
+            triggerToast(
+              event.targetId === humanId
+                ? `${nameOf(event.playerId)} swapped hands with you!`
+                : `${nameOf(event.playerId)} swapped hands with ${nameOf(event.targetId)}`,
+              { type: 'info' },
+            );
+            break;
+          case 'handsRotated':
+            triggerToast('Everyone passed their hand on!', { type: 'info' });
+            break;
+          case 'handsShuffled':
+            triggerToast(`${nameOf(event.playerId)} shuffled all hands!`, {
+              type: 'info',
+            });
+            break;
           case 'turnTimeout':
             break;
         }
@@ -147,17 +209,27 @@ const useServerGame = (sessionId: number, paused = false) => {
   useEffect(() => {
     if (!socket) return;
     setPayload(null);
-    socket
-      .timeout(ACK_TIMEOUT_MS)
-      .emitWithAck('game:state', { sessionId })
-      .then((p: ServerGamePayload) => setPayload(p))
-      .catch(() => triggerToast('Could not load the game', { type: 'error' }));
-  }, [socket, sessionId, triggerToast]);
+    versionRef.current = 0;
+    const load = () =>
+      socket
+        .timeout(ACK_TIMEOUT_MS)
+        .emitWithAck('game:state', { sessionId })
+        .then((p: ServerGamePayload) => void accept(p))
+        .catch(() =>
+          triggerToast('Could not load the game', { type: 'error' }),
+        );
+    if (socket.connected) void load();
+    // Re-sync after every (re)connect: pushes sent while the socket was
+    // down are lost, so the table would otherwise sit on a stale state
+    // until the next move. This also covers the first connect.
+    socket.on('connect', load);
+    return () => {
+      socket.off('connect', load);
+    };
+  }, [socket, sessionId, triggerToast, accept]);
 
   useSocketEvent('game:state', (p: ServerGamePayload) => {
-    if (p.sessionId !== sessionRef.current) return;
-    if (p.events.length) announce(p.events);
-    setPayload(p);
+    if (accept(p) && p.events.length) announce(p.events);
   });
 
   useSocketEvent('game:chat', (p: { playerId: string; text: string }) => {
@@ -205,11 +277,11 @@ const useServerGame = (sessionId: number, paused = false) => {
     socket
       .timeout(ACK_TIMEOUT_MS)
       .emitWithAck('game:restart', { sessionId: sessionRef.current })
-      .then((p: ServerGamePayload) => setPayload(p))
+      .then((p: ServerGamePayload) => void accept(p))
       .catch(() =>
         triggerToast('Could not restart the game', { type: 'error' }),
       );
-  }, [socket, triggerToast]);
+  }, [socket, triggerToast, accept]);
 
   const autoPlayed = payload?.autoPlayed.includes(humanId) ?? false;
 
@@ -217,22 +289,41 @@ const useServerGame = (sessionId: number, paused = false) => {
     socket?.emit('game:resume', { sessionId: sessionRef.current });
   }, [socket]);
 
-  const turnTimeout = useCallback(() => {
-    if (!currentId || currentId !== humanId || autoPlayed) return;
-    void send({ type: 'timeout', playerId: currentId });
-  }, [send, currentId, humanId, autoPlayed]);
+  // The server owns the turn clock (it forfeits the turn itself, and hands
+  // an idle seat to the bot). A client-sent timeout only raced it and
+  // surfaced "Not your turn" toasts, so this is a no-op.
+  const turnTimeout = useCallback(() => {}, []);
 
   const play = useCallback(
-    (cardId: string, chosenColor?: Color) =>
+    (cardId: string, chosenColor?: Color, swapWith?: string) =>
       void send({
         type: 'play',
         playerId: humanId,
         cardId,
         chosenColor,
+        swapWith,
         callUno: unoCalled,
       }),
     [send, humanId, unoCalled],
   );
+
+  const [votedRematch, setVotedRematch] = useState(false);
+  const status = payload?.view.status;
+  useEffect(() => {
+    if (status === 'playing') setVotedRematch(false);
+  }, [status]);
+
+  const voteRematch = useCallback(() => {
+    if (!socket) return;
+    setVotedRematch(true);
+    socket
+      .timeout(ACK_TIMEOUT_MS)
+      .emitWithAck('game:rematch', { sessionId: sessionRef.current })
+      .catch(() => {
+        setVotedRematch(false);
+        triggerToast('Could not vote for a rematch', { type: 'error' });
+      });
+  }, [socket, triggerToast]);
 
   return useMemo(() => {
     if (!payload) return null;
@@ -248,9 +339,29 @@ const useServerGame = (sessionId: number, paused = false) => {
       ),
       autoPlayed,
       resumeControl,
+      clock: {
+        gameEndsAt:
+          payload.gameEndsAt == null ? null : payload.gameEndsAt + clockOffset,
+        turnEndsAt:
+          payload.turnEndsAt == null ? null : payload.turnEndsAt + clockOffset,
+      },
       canDraw: gated(payload.canDraw),
       canPass: gated(payload.canPass),
       canChallenge: gated(payload.canChallenge),
+      canCatch: !paused && payload.canCatch,
+      canCallUnoLate: !paused && payload.canCallUnoLate,
+      catchUno: () => void send({ type: 'catch', playerId: humanId }),
+      callUnoLate: () => void send({ type: 'callUno', playerId: humanId }),
+      rules: payload.rules,
+      rematch: payload.tournamentId
+        ? undefined
+        : {
+            voted: votedRematch || payload.rematch.votes.includes(humanId),
+            votes: payload.rematch.votes.length,
+            total: payload.rematch.votes.length + payload.rematch.needed.length,
+            onVote: voteRematch,
+          },
+      tournamentId: payload.tournamentId ?? null,
       unoCalled,
       colorPick,
       unoCall,
@@ -266,6 +377,7 @@ const useServerGame = (sessionId: number, paused = false) => {
     };
   }, [
     payload,
+    clockOffset,
     paused,
     autoPlayed,
     resumeControl,
@@ -281,6 +393,8 @@ const useServerGame = (sessionId: number, paused = false) => {
     send,
     humanId,
     restart,
+    votedRematch,
+    voteRematch,
   ]);
 };
 

@@ -1,4 +1,5 @@
 import { Entity, ManyToMany, JoinTable, Column } from 'typeorm';
+import type { HouseRules } from '@repo/game-engine';
 import { User } from '../user/user.entity.ts';
 import { MatchStatus, MatchType } from '../../common/constant.ts';
 import { BaseEntity } from '../../common/entity/base.entity.ts';
@@ -24,6 +25,15 @@ export class Match extends BaseEntity {
   partnerId: number | null;
 
   /**
+   * The ticket's creator (users.id) — the host who may start, search and
+   * configure. Stored explicitly: the players join table has no order, so
+   * "players[0]" was not a reliable way to find the host. Null only on
+   * legacy rows.
+   */
+  @Column({ type: 'int', nullable: true })
+  creatorId: number | null;
+
+  /**
    * Explicit seat layout for custom (PRIVATE_ROOM) matches, set by the host
    * via `match:configure`: users.id (or null = bot) at each of the 4 seats
    * in table order. Teams land as seats 0&2 vs 1&3 — Team A occupies the
@@ -31,6 +41,13 @@ export class Match extends BaseEntity {
    */
   @Column({ type: 'jsonb', nullable: true })
   seats: (number | null)[] | null;
+
+  /**
+   * Custom lobbies: the host's house rules (validated into engine rules
+   * at launch by `rulesFrom`). Null = the default online rules.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  houseRules: HouseRules | null;
 
   /**
    * Server-authoritative matchmaking deadline. When it passes the ticket is
@@ -48,3 +65,7 @@ export class Match extends BaseEntity {
   @Column({ type: 'varchar', nullable: true })
   requestId: string | null;
 }
+
+/** The host of a match; legacy rows fall back to the first loaded player. */
+export const creatorIdOf = (match: Match): number | undefined =>
+  match.creatorId ?? match.players?.[0]?.id;

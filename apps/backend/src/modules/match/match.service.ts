@@ -5,7 +5,8 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, QueryFailedError, Repository } from 'typeorm';
-import { Match } from './match.entity.ts';
+import { rulesFrom, type HouseRules } from '@repo/game-engine';
+import { creatorIdOf, Match } from './match.entity.ts';
 import { User } from '../user/user.entity.ts';
 import { Friendship } from '../friend/friendship.entity.ts';
 import {
@@ -15,6 +16,23 @@ import {
 } from '../../common/constant.ts';
 
 const SEATS = 4;
+
+/**
+ * Keep only known toggles that are on and the allowed times — what the
+ * engine would actually run — so stored rules can't carry junk.
+ */
+export const cleanHouseRules = (house: HouseRules): HouseRules => {
+  const rules = rulesFrom(house);
+  return {
+    toggles: Object.fromEntries(
+      Object.entries(house?.toggles ?? {}).filter(
+        ([key, on]) => on === true && rules[key as keyof typeof rules],
+      ),
+    ),
+    totalGameTime: rules.totalGameTime ?? undefined,
+    turnTimeLimit: rules.turnTimeLimit ?? undefined,
+  };
+};
 /** PostgreSQL unique-violation code — used for idempotency fallbacks. */
 const PG_UNIQUE_VIOLATION = '23505';
 
@@ -96,6 +114,7 @@ export class MatchService {
         await this.cancelOtherTickets(manager, user.id);
         const match = manager.getRepository(Match).create({
           players: [user],
+          creatorId: user.id,
           status: MatchStatus.FINDING,
           type,
           requestId: requestId ?? null,
@@ -123,6 +142,40 @@ export class MatchService {
       }
       throw err;
     }
+  }
+
+  /**
+   * A table launched straight into play (tournament rounds): no lobby, no
+   * queue. `seats` null = seat players in order with bots after; a layout
+   * pins each seat (null = bot). Players load by users.id.
+   */
+  async createTableMatch(opts: {
+    playerPks: number[];
+    creatorId: number;
+    seats: (number | null)[] | null;
+    houseRules: HouseRules | null;
+  }): Promise<Match> {
+    const players = opts.playerPks.length
+      ? await this.matchRepository.manager
+          .getRepository(User)
+          .createQueryBuilder('u')
+          .where('u.id IN (:...ids)', { ids: opts.playerPks })
+          .getMany()
+      : [];
+    const order = new Map(opts.playerPks.map((pk, i) => [pk, i]));
+    players.sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+    const match = this.matchRepository.create({
+      players,
+      creatorId: opts.creatorId,
+      status: MatchStatus.JOINED,
+      type: MatchType.PRIVATE_ROOM,
+      seats: opts.seats,
+      houseRules: opts.houseRules,
+      partnerId: null,
+      expiresAt: null,
+      requestId: null,
+    });
+    return this.matchRepository.save(match);
   }
 
   async findById(matchId: number) {
@@ -226,7 +279,7 @@ export class MatchService {
   }
 
   /** Two users are friends iff an ACCEPTED friendship exists either way. */
-  private async areFriends(aPk: number, bPk: number): Promise<boolean> {
+  async areFriends(aPk: number, bPk: number): Promise<boolean> {
     const found = await this.matchRepository.manager
       .getRepository(Friendship)
       .createQueryBuilder('f')
@@ -271,14 +324,18 @@ export class MatchService {
     if (!(await this.areFriends(inviterPk, target.id))) {
       throw new BadRequestException('You can only invite friends');
     }
-    if (match.type === MatchType.TEAM_2V2 && match.partnerId === null) {
-      match.partnerId = target.id;
-      await this.matchRepository.save(match);
-    }
     // Custom lobbies cap at a full table — inviting beyond 4 would
     // strand the invitee on a full match when they accept.
     if (match.type === MatchType.PRIVATE_ROOM && match.players.length >= 4) {
       throw new BadRequestException('The lobby is full');
+    }
+    if (match.type === MatchType.TEAM_2V2 && match.partnerId === null) {
+      // Targeted write: `save` would also rewrite the players join table.
+      await this.matchRepository.update(
+        { id: match.id },
+        { partnerId: target.id },
+      );
+      match.partnerId = target.id;
     }
     return { match, target };
   }
@@ -320,7 +377,7 @@ export class MatchService {
     ) {
       throw new NotFoundException(`Match ${matchId} not found`);
     }
-    if (match.players[0]?.id !== userPk) {
+    if (creatorIdOf(match) !== userPk) {
       throw new BadRequestException(
         'Only the match creator can configure seats',
       );
@@ -338,5 +395,29 @@ export class MatchService {
     }
     match.seats = seats;
     return this.matchRepository.save(match);
+  }
+
+  /**
+   * Set a custom lobby's house rules. Host only; the input is reduced to
+   * known toggles and allowed times before it is stored.
+   */
+  async setHouseRules(matchId: number, userPk: number, house: HouseRules) {
+    const match = await this.findById(matchId);
+    if (
+      !match ||
+      match.status !== MatchStatus.FINDING ||
+      match.type !== MatchType.PRIVATE_ROOM
+    ) {
+      throw new NotFoundException(`Match ${matchId} not found`);
+    }
+    if (creatorIdOf(match) !== userPk) {
+      throw new BadRequestException('Only the match creator can set rules');
+    }
+    const clean = cleanHouseRules(house);
+    await this.matchRepository.update({ id: matchId }, {
+      houseRules: clean,
+    } as never);
+    match.houseRules = clean;
+    return match;
   }
 }

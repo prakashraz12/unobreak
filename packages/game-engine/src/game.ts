@@ -1,4 +1,4 @@
-import { createDeck } from './deck.js';
+import { createDeck, isWildCard } from './deck.js';
 import { shuffle } from './shuffle.js';
 import { matchesTop, validateAction } from './validate-move.js';
 import { classicRules } from './rules.js';
@@ -40,7 +40,10 @@ export function createGame(options: CreateGameOptions): GameState {
     throw new Error('teams must have one entry per player');
   }
 
-  const { cards: shuffled, seed } = shuffle(createDeck(), options.seed ?? 1);
+  const { cards: shuffled, seed } = shuffle(
+    createDeck({ specialCards: rules.specialCards === true }),
+    options.seed ?? 1,
+  );
   const drawPile = [...shuffled];
   const players = playerIds.map((id) => ({ id, hand: [] as Card[] }));
   for (let round = 0; round < rules.startingHandSize; round++) {
@@ -67,6 +70,7 @@ export function createGame(options: CreateGameOptions): GameState {
     direction: 1,
     pendingDraw: null,
     drawnCardId: null,
+    unoExposed: null,
     status: 'playing',
     winnerId: null,
     seed,
@@ -127,19 +131,70 @@ function drawCards(
   return drawn;
 }
 
+/** Hand every other player's hands around: 7 swaps two, 0 rotates all. */
+function swapHands(
+  state: GameState,
+  idx: number,
+  card: Card,
+  action: Extract<GameAction, { type: 'play' }>,
+  events: GameEvent[],
+): boolean {
+  if (state.rules.sevenZero !== true) return false;
+  if (card.value === '7' && action.swapWith !== undefined) {
+    const me = state.players[idx]!;
+    const target = state.players.find((p) => p.id === action.swapWith)!;
+    [me.hand, target.hand] = [target.hand, me.hand];
+    events.push({ type: 'handsSwapped', playerId: me.id, targetId: target.id });
+    return true;
+  }
+  if (card.value === '0') {
+    const hands = state.players.map((p) => p.hand);
+    const n = state.players.length;
+    // Each player passes their hand to the next player in play direction.
+    state.players.forEach((p, i) => {
+      p.hand = hands[(i - state.direction + n) % n]!;
+    });
+    events.push({ type: 'handsRotated', direction: state.direction });
+    return true;
+  }
+  return false;
+}
+
+/** Shuffle-Hands card: pool every hand, reshuffle, deal from the next seat. */
+function shuffleHands(state: GameState, idx: number, events: GameEvent[]) {
+  const pool = state.players.flatMap((p) => p.hand);
+  const { cards, seed } = shuffle(pool, state.seed);
+  state.seed = seed;
+  for (const p of state.players) p.hand = [];
+  const n = state.players.length;
+  cards.forEach((card, i) => {
+    const seat = (idx + state.direction * (i + 1) + n * (i + 1)) % n;
+    state.players[seat]!.hand.push(card);
+  });
+  events.push({ type: 'handsShuffled', playerId: state.players[idx]!.id });
+}
+
 function applyPlay(
   state: GameState,
   action: Extract<GameAction, { type: 'play' }>,
   events: GameEvent[],
 ): void {
-  const idx = state.currentPlayerIndex;
+  let idx = state.currentPlayerIndex;
+  const actor = state.players.findIndex((p) => p.id === action.playerId);
+  if (actor !== idx) {
+    // Jump-in: play continues from the player who jumped in.
+    idx = actor;
+    state.currentPlayerIndex = actor;
+    state.drawnCardId = null;
+    events.push({ type: 'jumpIn', playerId: action.playerId });
+  }
   const player = state.players[idx]!;
   const cardIndex = player.hand.findIndex((c) => c.id === action.cardId);
   const card = player.hand[cardIndex]!;
   player.hand.splice(cardIndex, 1);
   state.discardPile.push(card);
 
-  const isWild = card.value === 'wild' || card.value === 'wild4';
+  const isWild = isWildCard(card);
   const colorBefore = state.currentColor;
   state.currentColor = isWild ? action.chosenColor! : card.color!;
   events.push({
@@ -161,9 +216,19 @@ function applyPlay(
     return;
   }
 
-  if (player.hand.length === 1) {
+  // Hands that move (7-0, Shuffle) make "who forgot UNO" meaningless.
+  let handsMoved = swapHands(state, idx, card, action, events);
+  if (card.value === 'shuffle') {
+    shuffleHands(state, idx, events);
+    handsMoved = true;
+  }
+
+  if (!handsMoved && player.hand.length === 1) {
     if (action.callUno === true) {
       events.push({ type: 'unoCalled', playerId: player.id });
+    } else if (state.rules.unoCatch === true) {
+      state.unoExposed = player.id;
+      events.push({ type: 'unoExposed', playerId: player.id });
     } else {
       const count = drawCards(state, idx, state.rules.unoPenaltyCards);
       events.push({ type: 'unoPenalty', playerId: player.id, count });
@@ -178,6 +243,15 @@ function applyPlay(
         playerId: state.players[skipped]!.id,
       });
       setTurn(state, nextIndex(state, idx, 2), events);
+      return;
+    }
+    case 'skipAll': {
+      for (const p of state.players) {
+        if (p.id !== player.id) {
+          events.push({ type: 'turnSkipped', playerId: p.id });
+        }
+      }
+      setTurn(state, idx, events);
       return;
     }
     case 'reverse': {
@@ -212,6 +286,25 @@ function applyPlay(
     default:
       setTurn(state, nextIndex(state, idx), events);
   }
+}
+
+/** Catch-UNO: the exposed player draws the penalty. Turn doesn't move. */
+function applyCatch(
+  state: GameState,
+  action: Extract<GameAction, { type: 'catch' }>,
+  events: GameEvent[],
+): void {
+  const targetId = state.unoExposed!;
+  const targetIdx = state.players.findIndex((p) => p.id === targetId);
+  state.unoExposed = null;
+  const count = drawCards(state, targetIdx, state.rules.unoPenaltyCards);
+  events.push({
+    type: 'unoCaught',
+    catcherId: action.playerId,
+    targetId,
+    count,
+  });
+  events.push({ type: 'unoPenalty', playerId: targetId, count });
 }
 
 function applyDraw(
@@ -310,6 +403,11 @@ export function applyAction(
 
   const next = cloneState(state);
   const events: GameEvent[] = [];
+  next.unoExposed = state.unoExposed ?? null;
+  // The catch window closes as soon as the game moves on to a turn action.
+  if (action.type !== 'catch' && action.type !== 'callUno') {
+    next.unoExposed = null;
+  }
 
   switch (action.type) {
     case 'play':
@@ -327,7 +425,43 @@ export function applyAction(
     case 'timeout':
       applyTimeout(next, action, events);
       break;
+    case 'catch':
+      applyCatch(next, action, events);
+      break;
+    case 'callUno':
+      next.unoExposed = null;
+      events.push({ type: 'unoCalled', playerId: action.playerId });
+      break;
   }
 
   return { ok: true, state: next, events };
+}
+
+/**
+ * The total game clock ran out: the player holding the fewest cards wins
+ * (their team, in team games). Ties go to the earliest seat. Not a player
+ * action — the server calls this when its game deadline fires.
+ */
+export function expireGame(state: GameState): ActionResult {
+  if (state.status !== 'playing')
+    return { ok: false, error: 'Game is finished' };
+  const next = cloneState(state);
+  let winnerIndex = 0;
+  next.players.forEach((p, i) => {
+    if (p.hand.length < next.players[winnerIndex]!.hand.length) winnerIndex = i;
+  });
+  const winner = next.players[winnerIndex]!;
+  next.status = 'finished';
+  next.winnerId = winner.id;
+  next.winningTeam = next.teams?.[winnerIndex] ?? null;
+  next.pendingDraw = null;
+  next.drawnCardId = null;
+  next.unoExposed = null;
+  return {
+    ok: true,
+    state: next,
+    events: [
+      { type: 'gameOver', winnerId: winner.id, winningTeam: next.winningTeam },
+    ],
+  };
 }

@@ -2,7 +2,14 @@ type CardColor = 'red' | 'blue' | 'green' | 'yellow';
 
 type CardType = 'number' | 'action' | 'wild';
 
-type ActionType = 'skip' | 'reverse' | 'draw-two' | 'wild' | 'wild-draw-four';
+type ActionType =
+  | 'skip'
+  | 'reverse'
+  | 'draw-two'
+  | 'wild'
+  | 'wild-draw-four'
+  | 'skip-all'
+  | 'shuffle-hands';
 
 interface UnoCard {
   id: string;

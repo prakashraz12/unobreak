@@ -3,7 +3,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import type { Card as EngineCard, Color, PlayerView } from '@repo/game-engine';
+import {
+  isWildCard,
+  type Card as EngineCard,
+  type Color,
+  type PlayerView,
+  type UnoRules,
+} from '@repo/game-engine';
 import type { BotInfo } from '../../hooks/use-local-game';
 import { useGame } from '../../context/game-context';
 import { useAppSettings } from '../../providers/app-provider';
@@ -17,6 +23,8 @@ import TextButton from '@repo/ui/text-button';
 import CardBase, { CARD_COLORS } from '../cards/card-base';
 import WorldFloor from '../floors/world-floor';
 import ColorPicker from './game-ui/color-picker';
+import SwapPicker from './game-ui/swap-picker';
+import { KitButton, Tag } from '../ui/game-kit';
 import DiscardStack, {
   scatterFor,
   type ThrowOrigin,
@@ -61,6 +69,20 @@ const EFFECT_SOUNDS = {
 } as const;
 const CHAT_DURATION_MS = 2500;
 
+/** One-tap emoji reactions, sent over the same channel as quick chat. */
+const EMOJI_REACTIONS = ['👍', '😂', '😮', '😡', '🔥', '🎉'];
+const isEmoji = (text: string) => EMOJI_REACTIONS.includes(text);
+
+const RULE_TAGS: [keyof UnoRules, string][] = [
+  ['allowStacking', 'Stacking'],
+  ['allowJumpIn', 'Jump-in'],
+  ['sevenZero', '7-0'],
+  ['allowDrawUntilPlayable', 'Draw till play'],
+  ['drawAfterPlayableCard', 'Free draw'],
+  ['unoCatch', 'Catch UNO'],
+  ['specialCards', 'Special cards'],
+];
+
 const DEAL_FAILSAFE_MS = 12000;
 
 const SEAT_INDEX = { you: 0, left: 1, top: 2, right: 3 } as const;
@@ -99,7 +121,7 @@ export interface GameDriver {
   chat: { playerId: string; text: string; key: number } | null;
   sendChat: (text: string) => void;
   cardEffect: { value: 'skip' | 'draw2' | 'wild4'; key: number } | null;
-  play: (cardId: string, chosenColor?: Color) => unknown;
+  play: (cardId: string, chosenColor?: Color, swapWith?: string) => unknown;
   draw: () => unknown;
   pass: () => unknown;
   challenge: () => unknown;
@@ -108,6 +130,30 @@ export interface GameDriver {
 
   autoPlayed?: boolean;
   resumeControl?: () => void;
+
+  /**
+   * Server-owned deadlines in local-clock ms (online games). When present
+   * the countdowns follow the server, and the server — not this client —
+   * ends the game when the total clock runs out.
+   */
+  clock?: { gameEndsAt: number | null; turnEndsAt: number | null };
+
+  /** Catch-UNO (online): catch someone, or call your own UNO late. */
+  canCatch?: boolean;
+  canCallUnoLate?: boolean;
+  catchUno?: () => void;
+  callUnoLate?: () => void;
+  /** Rules in play — drives the 7-0 picker and the house-rule tags. */
+  rules?: UnoRules;
+  /** Online rematch vote shown on the game-over screen. */
+  rematch?: {
+    voted: boolean;
+    votes: number;
+    total: number;
+    onVote: () => void;
+  };
+  /** Tournament round: game-over returns to the bracket, not the menu. */
+  tournamentId?: string | null;
 }
 
 interface GameScreenProps {
@@ -160,7 +206,19 @@ const GameScreen = ({
     callUno,
     autoPlayed = false,
     resumeControl,
+    clock,
+    canCatch = false,
+    canCallUnoLate = false,
+    catchUno,
+    callUnoLate,
+    rules,
+    rematch,
+    tournamentId = null,
   } = game;
+  const [swapCardId, setSwapCardId] = useState<string | null>(null);
+  const serverClock = clock !== undefined;
+  const gameEndsAt = clock?.gameEndsAt ?? null;
+  const turnEndsAt = clock?.turnEndsAt ?? null;
 
   const { settings } = useAppSettings();
   const { openSheet } = useSheet();
@@ -174,19 +232,35 @@ const GameScreen = ({
     Record<string, { text: string; key: number }>
   >({});
 
-  const expired = totalGameTime !== null && secondsLeft <= 0;
+  // Online games: the server ends the game when its clock runs out, so a
+  // local zero must not crown a winner on this client alone.
+  const expired = !serverClock && totalGameTime !== null && secondsLeft <= 0;
   const gameOver = view.status === 'finished' || expired;
 
   useNavigationLock(!gameOver);
 
   useEffect(() => {
-    if (totalGameTime === null || gameOver || dealing) return;
+    if (serverClock || totalGameTime === null || gameOver || dealing) return;
     const id = setInterval(
       () => setSecondsLeft((s) => Math.max(0, s - 1)),
       1000,
     );
     return () => clearInterval(id);
-  }, [totalGameTime, gameOver, dealing]);
+  }, [serverClock, totalGameTime, gameOver, dealing]);
+
+  useEffect(() => {
+    if (gameEndsAt === null || gameOver) return;
+    const tick = () =>
+      setSecondsLeft(
+        Math.min(
+          totalGameTime ?? Infinity,
+          Math.max(0, Math.ceil((gameEndsAt - Date.now()) / 1000)),
+        ),
+      );
+    tick();
+    const id = setInterval(tick, 250);
+    return () => clearInterval(id);
+  }, [gameEndsAt, totalGameTime, gameOver]);
 
   useEffect(() => {
     if (!chatMessage) return;
@@ -195,6 +269,16 @@ const GameScreen = ({
   }, [chatMessage]);
 
   const [gameCount, setGameCount] = useState(0);
+  // A finished game that starts playing again is a fresh deal (rematch or
+  // restart): replay the deal animation and reset the local clock.
+  const prevStatusRef = useRef(view.status);
+  useEffect(() => {
+    if (prevStatusRef.current === 'finished' && view.status === 'playing') {
+      setGameCount((c) => c + 1);
+      setSecondsLeft(totalGameTime ?? 0);
+    }
+    prevStatusRef.current = view.status;
+  }, [view.status, totalGameTime]);
   const [dealtPerSeat, setDealtPerSeat] = useState([0, 0, 0, 0]);
 
   const [reservedPerSeat, setReservedPerSeat] = useState([0, 0, 0, 0]);
@@ -288,7 +372,20 @@ const GameScreen = ({
     turnTimeout();
   };
   useEffect(() => {
-    if (turnTimeLimit === null || gameOver || dealing) return;
+    if (!serverClock || turnTimeLimit === null || gameOver) return;
+    if (turnEndsAt === null) return;
+    // The server's deadline already includes the deal grace; cap the
+    // display at the turn limit so it reads full while cards are dealt.
+    const limitMs = turnTimeLimit * 1000;
+    const tick = () =>
+      setTurnLeftMs(Math.min(limitMs, Math.max(0, turnEndsAt - Date.now())));
+    tick();
+    const id = setInterval(tick, 100);
+    return () => clearInterval(id);
+  }, [serverClock, turnEndsAt, turnTimeLimit, gameOver]);
+
+  useEffect(() => {
+    if (serverClock || turnTimeLimit === null || gameOver || dealing) return;
     const deadline = Date.now() + turnTimeLimit * 1000;
     setTurnLeftMs(turnTimeLimit * 1000);
     const id = setInterval(() => {
@@ -300,7 +397,14 @@ const GameScreen = ({
       }
     }, 100);
     return () => clearInterval(id);
-  }, [view.currentPlayerId, turnTimeLimit, gameOver, gameCount, dealing]);
+  }, [
+    serverClock,
+    view.currentPlayerId,
+    turnTimeLimit,
+    gameOver,
+    gameCount,
+    dealing,
+  ]);
 
   const timerFor = (playerId: string) =>
     turnTimeLimit !== null && !gameOver && view.currentPlayerId === playerId
@@ -410,8 +514,10 @@ const GameScreen = ({
 
   const handleCardClick = (card: EngineCard) => {
     if (gameOver || dealing) return;
-    if (card.value === 'wild' || card.value === 'wild4') {
+    if (isWildCard(card)) {
       setWildCardId(card.id);
+    } else if (rules?.sevenZero && card.value === '7') {
+      setSwapCardId(card.id);
     } else {
       play(card.id);
     }
@@ -450,7 +556,11 @@ const GameScreen = ({
         exit={{ opacity: 0 }}
         className={className}
       >
-        <ChatBubble text={entry.text} className="whitespace-nowrap" />
+        {isEmoji(entry.text) ? (
+          <EmojiPop text={entry.text} />
+        ) : (
+          <ChatBubble text={entry.text} className="whitespace-nowrap" />
+        )}
       </motion.div>
     );
   };
@@ -788,10 +898,14 @@ const GameScreen = ({
                   exit={{ opacity: 0 }}
                   className="absolute bottom-full left-[-40%] mb-3 origin-bottom-left"
                 >
-                  <ChatBubble
-                    text={chatMessage}
-                    className="whitespace-nowrap"
-                  />
+                  {isEmoji(chatMessage) ? (
+                    <EmojiPop text={chatMessage} />
+                  ) : (
+                    <ChatBubble
+                      text={chatMessage}
+                      className="whitespace-nowrap"
+                    />
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -809,6 +923,24 @@ const GameScreen = ({
             />
             {chatOpen && (
               <div className="absolute bottom-full left-[-60%] mb-3 flex flex-col gap-1 rounded-2xl border-2 border-[#2b7fd0] bg-white/95 p-2 shadow-lg">
+                <div className="flex gap-1 border-b-2 border-[#dff1ff] pb-1">
+                  {EMOJI_REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      aria-label={`React ${emoji}`}
+                      onClick={() => {
+                        setChatMessage(emoji);
+                        setChatMessageKey((k) => k + 1);
+                        setChatOpen(false);
+                        sendChat(emoji);
+                      }}
+                      className="cursor-pointer rounded-xl px-1.5 py-1 text-xl transition-transform hover:scale-125 hover:bg-[#dff1ff]"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
                 {QUICK_CHAT.map((msg) => (
                   <button
                     key={msg}
@@ -837,7 +969,7 @@ const GameScreen = ({
               if (!muted) playSound('uno');
             }}
             disabled={
-              !view.isYourTurn ||
+              (!view.isYourTurn && playableCardIds.size === 0) ||
               autoPlayed ||
               gameOver ||
               handSize !== 2 ||
@@ -845,6 +977,58 @@ const GameScreen = ({
             }
             className="absolute bottom-[4%] right-[10%] z-20"
           />
+
+          <AnimatePresence>
+            {!gameOver && !dealing && (canCatch || canCallUnoLate) && (
+              <motion.div
+                key={canCatch ? 'catch' : 'late'}
+                initial={reducedMotion ? false : { scale: 0.6, opacity: 0 }}
+                animate={{ scale: [1, 1.08, 1], opacity: 1 }}
+                exit={{ scale: 0.6, opacity: 0 }}
+                transition={{
+                  scale: { repeat: Infinity, duration: 0.8 },
+                  opacity: { duration: 0.15 },
+                }}
+                className="absolute bottom-[24%] right-[9%] z-30"
+              >
+                {canCatch ? (
+                  <KitButton
+                    variant="red"
+                    size="md"
+                    onClick={() => {
+                      catchUno?.();
+                      if (!muted) playSound('uno');
+                    }}
+                  >
+                    Catch!
+                  </KitButton>
+                ) : (
+                  <KitButton
+                    variant="gold"
+                    size="md"
+                    onClick={() => {
+                      callUnoLate?.();
+                      if (!muted) playSound('uno');
+                    }}
+                  >
+                    Say UNO!
+                  </KitButton>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {rules && (
+            <div className="absolute left-[3%] top-[13%] z-20 flex max-w-[22%] flex-wrap gap-1.5">
+              {RULE_TAGS.filter(([key]) => rules[key] === true).map(
+                ([key, label]) => (
+                  <Tag key={key} className="px-2 py-0.5 text-[10px]">
+                    {label}
+                  </Tag>
+                ),
+              )}
+            </div>
+          )}
         </div>
 
         <AnimatePresence>
@@ -882,6 +1066,34 @@ const GameScreen = ({
           />
         )}
 
+        {swapCardId && (
+          <SwapPicker
+            targets={[
+              ...view.opponents.map((o) => ({ id: o.id, count: o.cardCount })),
+              ...(partner
+                ? [{ id: partner.id, count: partner.hand.length }]
+                : []),
+            ].map(({ id, count }) => {
+              const bot = bots.find((b) => b.id === id);
+              return {
+                id,
+                name: bot?.name ?? 'Player',
+                avatarId: bot?.avatarId ?? AVATARS[0]!.id,
+                image: bot?.image ?? null,
+                cardCount: count,
+              };
+            })}
+            onPick={(target) => {
+              play(swapCardId, undefined, target);
+              setSwapCardId(null);
+            }}
+            onCancel={() => {
+              originOverrideRef.current.delete(swapCardId);
+              setSwapCardId(null);
+            }}
+          />
+        )}
+
         {gameOver && winnerName && !hideGameOver && (
           <GameOverModal
             won={
@@ -891,12 +1103,32 @@ const GameScreen = ({
             }
             winnerName={winnerName}
             winnerAvatar={winnerAvatar}
-            onHome={() => router.push('/menu')}
+            onHome={() =>
+              router.push(
+                tournamentId ? `/tournament/${tournamentId}` : '/menu',
+              )
+            }
+            homeLabel={tournamentId ? 'Bracket' : undefined}
+            rematch={rematch}
           />
         )}
       </div>
     </LandscapeGuard>
   );
 };
+
+/** A big emoji that pops and floats up (emoji reactions). */
+const EmojiPop = ({ text }: { text: string }) => (
+  <motion.span
+    initial={{ y: 0, scale: 0.6 }}
+    animate={{ y: -24, scale: [0.6, 1.4, 1.2] }}
+    transition={{ duration: 0.6, ease: 'easeOut' }}
+    className="block text-5xl drop-shadow-[0_4px_4px_rgba(0,0,0,0.4)]"
+    role="img"
+    aria-label={`Reaction ${text}`}
+  >
+    {text}
+  </motion.span>
+);
 
 export default GameScreen;
