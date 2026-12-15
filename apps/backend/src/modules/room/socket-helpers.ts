@@ -8,6 +8,8 @@ export const LOBBY_ROOM = 'lobby';
 export const matchRoom = (matchId: number) => `match:${matchId}`;
 export const gameRoom = (sessionId: number) => `game:${sessionId}`;
 export const userRoom = (userId: number) => `user:${userId}`;
+/** Spectators of a game session (friends watching). */
+export const watchRoom = (sessionId: number) => `watch:${sessionId}`;
 
 /**
  * Verify the handshake token and attach the user to the socket. Runs once

@@ -11,7 +11,7 @@ import {
 import { GameSessionStatus } from '../../common/constant.ts';
 import { GameSession } from '../game-session/game-session.entity.ts';
 import { GameSessionService } from '../game-session/game-session.service.ts';
-import { userRoom } from './socket-helpers.ts';
+import { userRoom, watchRoom } from './socket-helpers.ts';
 
 const BOT_DELAY_MS = 900;
 /** A human who doesn't act within this window is taken over by the bot. */
@@ -143,6 +143,12 @@ export class GameRuntimeService {
     for (const { userId, payload } of payloads) {
       this.server.to(userRoom(userId)).emit('game:state', payload);
     }
+    // Spectators only cost anything when someone is actually watching.
+    if (this.server.sockets.adapter.rooms.has(watchRoom(session.id))) {
+      this.server
+        .to(watchRoom(session.id))
+        .emit('game:watch', this.spectatorPayload(session));
+    }
     this.logger.debug(
       `session ${session.id} views=${viewMs.toFixed(1)}ms emit=${(performance.now() - emitStart).toFixed(1)}ms`,
     );
@@ -156,6 +162,13 @@ export class GameRuntimeService {
       turnEndsAt: this.turnDeadlines.get(session.id) ?? null,
       rematch: this.rematchOf(session),
     });
+  }
+
+  spectatorPayload(session: GameSession) {
+    return this.sessionService.spectatorPayload(
+      session,
+      this.turnDeadlines.get(session.id) ?? null,
+    );
   }
 
   private rematchOf(session: GameSession) {

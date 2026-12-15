@@ -14,7 +14,9 @@ import type {
 } from '../../services/types-schemas';
 import { useFriendRequests } from '../../providers/friend-request-provider';
 import ChatPanel from '../chat/chat-panel';
-import { useSocketEvent } from '@repo/socket';
+import { useSocket, useSocketEvent } from '@repo/socket';
+import { useRouter } from 'next/navigation';
+import { useSheet } from '../../providers/sheet-provider';
 import { timeAgo } from '@repo/ui/time-ago';
 import { cn } from '../../lib/utils';
 
@@ -48,12 +50,15 @@ const UserRow = ({
   showAddFriend = true,
   unread = 0,
   onChat,
+  onWatch,
 }: {
   user: UserResoponseDTO;
   online: boolean;
   showAddFriend?: boolean;
   unread?: number;
   onChat?: () => void;
+  /** Spectate this friend's live game (if they're in one). */
+  onWatch?: () => void;
 }) => {
   const lastActive = timeAgo(user.activity?.lastActive);
   const { triggerToast } = usePopUpToaster();
@@ -112,6 +117,15 @@ const UserRow = ({
             />
             {online ? 'Online' : 'Offline'}
           </span>
+          {onWatch && online && (
+            <button
+              type="button"
+              onClick={onWatch}
+              className="relative cursor-pointer rounded-lg border-2 border-[#14540f] bg-linear-to-b from-[#7be05a] to-[#2fa52a] px-2.5 py-1 text-[10px] font-black uppercase italic tracking-wide text-white shadow-[0_2px_0_#14540f] [-webkit-text-stroke:2px_#14540f] [paint-order:stroke_fill] transition-transform hover:scale-[1.04] active:translate-y-0.5"
+            >
+              Watch
+            </button>
+          )}
           {onChat && (
             <button
               type="button"
@@ -279,6 +293,30 @@ const Users = () => {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
   const [presence, setPresence] = useState<Record<number, boolean>>({});
+  const { socket } = useSocket();
+  const router = useRouter();
+  const { closeSheet } = useSheet();
+  const { triggerToast: toast } = usePopUpToaster();
+
+  /** Find a friend's live game and open it in spectator mode. */
+  const watch = async (userId: number) => {
+    if (!socket) return;
+    try {
+      const { sessionId } = (await socket
+        .timeout(10_000)
+        .emitWithAck('game:find-live', { userId })) as {
+        sessionId: number | null;
+      };
+      if (sessionId === null) {
+        toast('They are not in a game right now', { type: 'info' });
+        return;
+      }
+      closeSheet();
+      router.push(`/watch/${sessionId}`);
+    } catch {
+      toast('Could not find their game', { type: 'error' });
+    }
+  };
 
   useSocketEvent<[{ userId: number; isOnline: boolean }]>(
     'presence:update',
@@ -468,6 +506,7 @@ const Users = () => {
                     }
                     unread={unread[f.user.userId] ?? 0}
                     onChat={() => openChat(f.user)}
+                    onWatch={() => void watch(f.user.userId)}
                   />
                 ))}
               </div>

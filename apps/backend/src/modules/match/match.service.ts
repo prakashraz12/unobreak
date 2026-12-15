@@ -228,7 +228,7 @@ export class MatchService {
   }
 
   /** Two users are friends iff an ACCEPTED friendship exists either way. */
-  private async areFriends(aPk: number, bPk: number): Promise<boolean> {
+  async areFriends(aPk: number, bPk: number): Promise<boolean> {
     const found = await this.matchRepository.manager
       .getRepository(Friendship)
       .createQueryBuilder('f')

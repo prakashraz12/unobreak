@@ -213,6 +213,20 @@ describe('GameSessionService pipeline', () => {
     expect(service.gameEndsAt(session)).toBe(11_000 + 300_000);
   });
 
+  it('spectators see counts and the discard, never a hand', () => {
+    const session = makeSession([0, 1, 0, 1]);
+    const { service } = makeService(session);
+    const payload = service.spectatorPayload(session);
+    expect(payload.seats.map((s) => s.cardCount)).toEqual(
+      session.state.players.map((p) => p.hand.length),
+    );
+    const json = JSON.stringify(payload);
+    for (const p of session.state.players) {
+      for (const card of p.hand) expect(json).not.toContain(`"${card.id}"`);
+    }
+    expect(payload.seats[0]!.human?.name).toBe('P1');
+  });
+
   it("private views never leak other players' cards", async () => {
     const session = makeSession([0, 1, 0, 1]);
     const { service } = makeService(session);

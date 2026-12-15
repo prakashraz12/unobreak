@@ -31,6 +31,7 @@ const makeRuntime = (session: GameSession) => {
   const emits: string[] = [];
   runtime.server = {
     to: () => ({ emit: (e: string) => emits.push(e) }),
+    sockets: { adapter: { rooms: new Map() } },
   } as never;
   return { runtime, sessionService, applied, emits };
 };

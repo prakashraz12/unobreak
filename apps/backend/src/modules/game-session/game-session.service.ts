@@ -87,6 +87,32 @@ export interface PayloadOptions {
 /** Deck seed from a CSPRNG — a guessable seed means a guessable deck. */
 const randomSeed = () => randomInt(0, 2 ** 31);
 
+/**
+ * What a spectator sees: the table, counts and the discard — never a hand.
+ */
+export interface SpectatorPayload {
+  sessionId: number;
+  status: 'playing' | 'finished';
+  version: number;
+  serverNow: number;
+  turnEndsAt: number | null;
+  turnTimeLimit: number | null;
+  currentPlayerId: string;
+  direction: 1 | -1;
+  currentColor: string;
+  discardTop: GameState['discardPile'][number] | null;
+  drawPileCount: number;
+  winnerId: string | null;
+  winningTeam: number | null;
+  rules: UnoRules;
+  seats: {
+    playerId: string;
+    cardCount: number;
+    team: number | null;
+    human: { name: string; avatarId: number; image: string | null } | null;
+  }[];
+}
+
 /** Online games without a host's choice: classic plus catch-UNO. */
 const DEFAULT_ONLINE_RULES = { toggles: { unoCatch: true } };
 
@@ -365,6 +391,62 @@ export class GameSessionService {
       gameEndsAt: this.gameEndsAt(session),
       turnEndsAt: active ? turnEndsAt : null,
     };
+  }
+
+  /** Spectator view of a session (no hidden information). */
+  spectatorPayload(
+    session: GameSession,
+    turnEndsAt: number | null = null,
+  ): SpectatorPayload {
+    const state = session.state;
+    const humans = new Map(
+      session.players.map((p) => [String(p.user.id), p.user]),
+    );
+    return {
+      sessionId: session.id,
+      status: state.status,
+      version: this.versionOf(session.id),
+      serverNow: Date.now(),
+      turnEndsAt:
+        session.status === GameSessionStatus.ACTIVE ? turnEndsAt : null,
+      turnTimeLimit: state.rules.turnTimeLimit,
+      currentPlayerId: this.currentPlayerId(state),
+      direction: state.direction,
+      currentColor: state.currentColor,
+      discardTop: state.discardPile[state.discardPile.length - 1] ?? null,
+      drawPileCount: state.drawPile.length,
+      winnerId: state.winnerId,
+      winningTeam: state.winningTeam,
+      rules: state.rules,
+      seats: state.players.map((p, i) => {
+        const user = humans.get(p.id);
+        return {
+          playerId: p.id,
+          cardCount: p.hand.length,
+          team: state.teams?.[i] ?? null,
+          human: user
+            ? {
+                name: user.name,
+                avatarId: user.avatarId,
+                image: user.customProfileImage,
+              }
+            : null,
+        };
+      }),
+    };
+  }
+
+  /** The live session a user (public userId) is still seated in, if any. */
+  async findLiveSessionIdOf(userId: number): Promise<number | null> {
+    const [row] = (await this.sessions.query(
+      `SELECT gs."id" FROM "game_sessions" gs
+         JOIN "game_session_players" gsp ON gsp."sessionId" = gs."id"
+         JOIN "users" u ON u."id" = gsp."userId"
+        WHERE u."userId" = $1 AND gs."status" = 'ACTIVE' AND gsp."leftAt" IS NULL
+        ORDER BY gs."id" DESC LIMIT 1`,
+      [userId],
+    )) as { id: number }[];
+    return row?.id ?? null;
   }
 
   /** End of the opening deal animation (ms), or null on legacy rows. */

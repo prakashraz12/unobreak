@@ -13,9 +13,12 @@ import { AuthService } from '../auth/auth.service.ts';
 import { GameSession } from '../game-session/game-session.entity.ts';
 import { GameSessionService } from '../game-session/game-session.service.ts';
 import { GameRuntimeService } from './game-runtime.service.ts';
+import { MatchService } from '../match/match.service.ts';
+import { UserService } from '../user/user.service.ts';
 import {
   authenticateSocket,
   gameRoom,
+  watchRoom,
   type AuthedSocket,
 } from './socket-helpers.ts';
 
@@ -38,6 +41,8 @@ export class GameGateway implements OnGatewayInit {
     private readonly authService: AuthService,
     private readonly sessionService: GameSessionService,
     private readonly gameRuntime: GameRuntimeService,
+    private readonly matchService: MatchService,
+    private readonly userService: UserService,
   ) {}
 
   afterInit(server: Server) {
@@ -156,6 +161,54 @@ export class GameGateway implements OnGatewayInit {
       client.data.user.sub,
     );
     return { ok: true, restarted };
+  }
+
+  /**
+   * Find a friend's live game to watch. Only friends may look — the
+   * session id of a stranger's game is not handed out.
+   */
+  @SubscribeMessage('game:find-live')
+  async findLive(
+    @ConnectedSocket() client: AuthedSocket,
+    @MessageBody('userId') userId: number,
+  ): Promise<{ sessionId: number | null }> {
+    const friend = await this.userService.findByUserId(userId);
+    if (
+      !friend ||
+      !(await this.matchService.areFriends(client.data.user.sub, friend.id))
+    ) {
+      throw new WsException('You can only watch friends');
+    }
+    return { sessionId: await this.sessionService.findLiveSessionIdOf(userId) };
+  }
+
+  /** Spectate a session where a friend is playing. */
+  @SubscribeMessage('game:watch')
+  async watch(
+    @ConnectedSocket() client: AuthedSocket,
+    @MessageBody('sessionId') sessionId: number,
+  ) {
+    const session = await this.sessionService.findById(sessionId);
+    if (!session) throw new WsException(`Game session ${sessionId} not found`);
+    const me = client.data.user.sub;
+    let allowed = this.sessionService.isPlayer(session, me);
+    for (const p of session.players) {
+      if (allowed) break;
+      allowed = await this.matchService.areFriends(me, p.user.id);
+    }
+    if (!allowed) throw new WsException('You can only watch friends');
+    await client.join(watchRoom(sessionId));
+    this.gameRuntime.ensureRunning(session);
+    return this.gameRuntime.spectatorPayload(session);
+  }
+
+  @SubscribeMessage('game:unwatch')
+  async unwatch(
+    @ConnectedSocket() client: AuthedSocket,
+    @MessageBody('sessionId') sessionId: number,
+  ): Promise<{ ok: true }> {
+    await client.leave(watchRoom(sessionId));
+    return { ok: true };
   }
 
   @SubscribeMessage('game:leave')
