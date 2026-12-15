@@ -20,6 +20,12 @@ const makeRuntime = (session: GameSession) => {
       return { ok: true as const, state: s.state, events: [] };
     }),
     payloadFor: () => ({}),
+    dealEndsAt: vi.fn((_s: GameSession): number | null => null),
+    gameEndsAt: vi.fn((_s: GameSession): number | null => null),
+    expire: vi.fn(async (s: GameSession) => {
+      s.status = GameSessionStatus.FINISHED;
+      return { ok: true as const, state: s.state, events: [] };
+    }),
   };
   const runtime = new GameRuntimeService(sessionService as never);
   const emits: string[] = [];
@@ -129,6 +135,154 @@ describe('GameRuntimeService idle takeover', () => {
 
       await runtime.resumeControl(1, '9');
       expect(runtime.autoPlayedIn(1)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('GameRuntimeService.leave / restart', () => {
+  const withLifecycle = (session: GameSession) => {
+    const ctx = makeRuntime(session);
+    Object.assign(ctx.sessionService, {
+      isPlayer: (s: GameSession, pk: number) =>
+        s.players.some((p) => p.user.id === pk),
+      markLeft: vi.fn(async (_id: number, pk: number) => {
+        const p = session.players.find((q) => q.user.id === pk);
+        if (p) p.leftAt = new Date();
+      }),
+      abandon: vi.fn(async (s: GameSession) => {
+        s.status = GameSessionStatus.ABANDONED;
+      }),
+      restart: vi.fn(async (s: GameSession) => {
+        s.status = GameSessionStatus.ACTIVE;
+        return s;
+      }),
+    });
+    return ctx;
+  };
+
+  it('a leaving player is handed to the bot immediately', async () => {
+    const session = makeSession('9');
+    session.players.push({
+      user: { id: 10 },
+      seat: 2,
+      team: null,
+      leftAt: null,
+    } as never);
+    const { runtime } = withLifecycle(session);
+    await runtime.leave(1, 9);
+    expect(runtime.autoPlayedIn(1)).toEqual(['9']);
+    expect(session.status).toBe(GameSessionStatus.ACTIVE);
+    runtime.clearSession(1);
+  });
+
+  it('the last human out abandons the session', async () => {
+    const session = makeSession('9');
+    const { runtime, sessionService } = withLifecycle(session);
+    await runtime.leave(1, 9);
+    expect(
+      (sessionService as unknown as { abandon: ReturnType<typeof vi.fn> })
+        .abandon,
+    ).toHaveBeenCalledTimes(1);
+    expect(runtime.autoPlayedIn(1)).toEqual([]);
+  });
+
+  it('an active game cannot be restarted', async () => {
+    const session = makeSession('9');
+    const { runtime, sessionService } = withLifecycle(session);
+    await expect(runtime.restart(1, 9)).rejects.toThrow(
+      'Only a finished game can be restarted',
+    );
+    expect(
+      (sessionService as unknown as { restart: ReturnType<typeof vi.fn> })
+        .restart,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('a finished game restarts with departed players still bot-played', async () => {
+    const session = makeSession('9', GameSessionStatus.FINISHED);
+    session.players[0]!.leftAt = new Date();
+    const { runtime } = withLifecycle(session);
+    await runtime.restart(1, 9);
+    expect(runtime.autoPlayedIn(1)).toEqual(['9']);
+    runtime.clearSession(1);
+  });
+});
+
+describe('GameRuntimeService clocks', () => {
+  it('the server ends the game when the total clock runs out', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = makeSession('9');
+      const { runtime, sessionService } = makeRuntime(session);
+      const endsAt = Date.now() + 5_000;
+      sessionService.gameEndsAt.mockImplementation(() => endsAt);
+      await runtime.broadcastViews(session);
+
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(sessionService.expire).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sessionService.expire).toHaveBeenCalledTimes(1);
+      expect(session.status).toBe(GameSessionStatus.FINISHED);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('no idle takeover or bot move while the deal animation plays', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = makeSession('9');
+      const { runtime, sessionService } = makeRuntime(session);
+      const dealEnd = Date.now() + 10_000;
+      sessionService.dealEndsAt.mockImplementation(() => dealEnd);
+      await runtime.broadcastViews(session);
+
+      // 15s idle window starts after the 10s deal, not at launch.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(runtime.autoPlayedIn(1)).toEqual([]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(runtime.autoPlayedIn(1)).toEqual(['9']);
+      runtime.clearSession(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a bot seat waits out the deal before its first move', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = makeSession('bot-1');
+      const { runtime, sessionService } = makeRuntime(session);
+      const dealEnd = Date.now() + 10_000;
+      sessionService.dealEndsAt.mockImplementation(() => dealEnd);
+      sessionService.applyAction.mockImplementationOnce(async (s) => {
+        s.status = GameSessionStatus.FINISHED;
+        return { ok: true as const, state: s.state, events: [] };
+      });
+      void runtime.runBots(1);
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(sessionService.applyAction).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(sessionService.applyAction).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-subscribing after a server restart re-arms clocks and bots', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = makeSession('bot-1');
+      const { runtime, sessionService } = makeRuntime(session);
+      sessionService.applyAction.mockImplementationOnce(async (s) => {
+        s.status = GameSessionStatus.FINISHED;
+        return { ok: true as const, state: s.state, events: [] };
+      });
+      runtime.ensureRunning(session);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sessionService.applyAction).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

@@ -1,16 +1,14 @@
 import {
   ConnectedSocket,
   MessageBody,
-  OnGatewayConnection,
   OnGatewayInit,
   SubscribeMessage,
   WebSocketGateway,
   WebSocketServer,
   WsException,
 } from '@nestjs/websockets';
-import { Server, Socket } from 'socket.io';
+import { Server } from 'socket.io';
 import type { GameAction } from '@repo/game-engine';
-import { GameSessionStatus } from '../../common/constant.ts';
 import { AuthService } from '../auth/auth.service.ts';
 import { GameSession } from '../game-session/game-session.entity.ts';
 import { GameSessionService } from '../game-session/game-session.service.ts';
@@ -32,7 +30,7 @@ import {
     credentials: true,
   },
 })
-export class GameGateway implements OnGatewayInit, OnGatewayConnection {
+export class GameGateway implements OnGatewayInit {
   @WebSocketServer()
   server: Server;
 
@@ -45,14 +43,16 @@ export class GameGateway implements OnGatewayInit, OnGatewayConnection {
   afterInit(server: Server) {
     // Both gateways share the namespace — the runtime emits through this ref.
     this.gameRuntime.server = server;
-  }
-
-  async handleConnection(client: Socket): Promise<void> {
-    try {
-      await authenticateSocket(client, this.authService);
-    } catch {
-      client.disconnect();
-    }
+    // Authenticate once, before the connection is accepted. Previously each
+    // gateway verified the JWT in its own async handleConnection: twice the
+    // work, handlers could run before `data.user` was set, and whichever
+    // gateway joined the user room first made the other misread presence.
+    server.use((socket, next) => {
+      authenticateSocket(socket, this.authService).then(
+        () => next(),
+        () => next(new Error('Unauthorized')),
+      );
+    });
   }
 
   private async requireSessionPlayer(
@@ -77,12 +77,8 @@ export class GameGateway implements OnGatewayInit, OnGatewayConnection {
   ) {
     const session = await this.requireSessionPlayer(client, sessionId);
     await client.join(gameRoom(sessionId));
-    return this.sessionService.payloadFor(
-      session,
-      client.data.user.sub,
-      [],
-      this.gameRuntime.autoPlayedIn(sessionId),
-    );
+    this.gameRuntime.ensureRunning(session);
+    return this.gameRuntime.payloadFor(session, client.data.user.sub);
   }
 
   /** Take your seat back from the bot after an idle takeover. */
@@ -140,44 +136,21 @@ export class GameGateway implements OnGatewayInit, OnGatewayConnection {
     @ConnectedSocket() client: AuthedSocket,
     @MessageBody('sessionId') sessionId: number,
   ) {
-    const fresh = await this.sessionService.enqueue(sessionId, async () => {
-      const session = await this.sessionService.findById(sessionId);
-      if (
-        !session ||
-        !this.sessionService.isPlayer(session, client.data.user.sub)
-      ) {
-        throw new WsException(`Game session ${sessionId} not found`);
-      }
-      return this.sessionService.restart(session);
-    });
-    await client.join(gameRoom(sessionId));
-    await this.gameRuntime.broadcastViews(fresh);
-    void this.gameRuntime.runBots(sessionId);
-    return this.sessionService.payloadFor(
-      fresh,
+    const fresh = await this.gameRuntime.restart(
+      sessionId,
       client.data.user.sub,
-      [],
-      this.gameRuntime.autoPlayedIn(sessionId),
     );
+    await client.join(gameRoom(sessionId));
+    return this.gameRuntime.payloadFor(fresh, client.data.user.sub);
   }
 
   @SubscribeMessage('game:leave')
   async gameLeave(
     @ConnectedSocket() client: AuthedSocket,
     @MessageBody('sessionId') sessionId: number,
-  ): Promise<void> {
-    await this.sessionService.markLeft(sessionId, client.data.user.sub);
+  ): Promise<{ ok: true }> {
     await client.leave(gameRoom(sessionId));
-    // Termination policy: when the last human walks out, abandon the
-    // session — no point running a bots-only game or holding its timers.
-    const session = await this.sessionService.findById(sessionId);
-    if (
-      session &&
-      session.status === GameSessionStatus.ACTIVE &&
-      session.players.every((p) => p.leftAt !== null)
-    ) {
-      await this.sessionService.abandon(session);
-      this.gameRuntime.clearSession(sessionId);
-    }
+    await this.gameRuntime.leave(sessionId, client.data.user.sub);
+    return { ok: true };
   }
 }

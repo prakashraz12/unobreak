@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, QueryFailedError, Repository } from 'typeorm';
-import { Match } from './match.entity.ts';
+import { creatorIdOf, Match } from './match.entity.ts';
 import { User } from '../user/user.entity.ts';
 import { Friendship } from '../friend/friendship.entity.ts';
 import {
@@ -96,6 +96,7 @@ export class MatchService {
         await this.cancelOtherTickets(manager, user.id);
         const match = manager.getRepository(Match).create({
           players: [user],
+          creatorId: user.id,
           status: MatchStatus.FINDING,
           type,
           requestId: requestId ?? null,
@@ -271,14 +272,18 @@ export class MatchService {
     if (!(await this.areFriends(inviterPk, target.id))) {
       throw new BadRequestException('You can only invite friends');
     }
-    if (match.type === MatchType.TEAM_2V2 && match.partnerId === null) {
-      match.partnerId = target.id;
-      await this.matchRepository.save(match);
-    }
     // Custom lobbies cap at a full table — inviting beyond 4 would
     // strand the invitee on a full match when they accept.
     if (match.type === MatchType.PRIVATE_ROOM && match.players.length >= 4) {
       throw new BadRequestException('The lobby is full');
+    }
+    if (match.type === MatchType.TEAM_2V2 && match.partnerId === null) {
+      // Targeted write: `save` would also rewrite the players join table.
+      await this.matchRepository.update(
+        { id: match.id },
+        { partnerId: target.id },
+      );
+      match.partnerId = target.id;
     }
     return { match, target };
   }
@@ -320,7 +325,7 @@ export class MatchService {
     ) {
       throw new NotFoundException(`Match ${matchId} not found`);
     }
-    if (match.players[0]?.id !== userPk) {
+    if (creatorIdOf(match) !== userPk) {
       throw new BadRequestException(
         'Only the match creator can configure seats',
       );

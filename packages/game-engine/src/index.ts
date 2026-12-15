@@ -15,7 +15,7 @@ export { nextRandom } from './random.js';
 export { shuffle } from './shuffle.js';
 export { createDeck } from './deck.js';
 export { canPlayCard, validateAction } from './validate-move.js';
-export { createGame, applyAction } from './game.js';
+export { createGame, applyAction, expireGame } from './game.js';
 export type { CreateGameOptions } from './game.js';
 export { chooseBotAction } from './bot.js';
 export { getPlayerView } from './view.js';

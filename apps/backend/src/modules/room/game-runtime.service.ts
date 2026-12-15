@@ -35,6 +35,10 @@ export class GameRuntimeService {
   private readonly turnTimers = new Map<number, NodeJS.Timeout>();
   /** Per-session idle clock that hands a stalled human seat to the bot. */
   private readonly idleTimers = new Map<number, NodeJS.Timeout>();
+  /** Per-session total-game clock (ends the game on the deadline). */
+  private readonly gameTimers = new Map<number, NodeJS.Timeout>();
+  /** Current turn's forfeit deadline (server ms), sent to clients. */
+  private readonly turnDeadlines = new Map<number, number>();
   /** Human seats currently being played by the bot, per session. */
   private readonly autoPlay = new Map<number, Set<string>>();
 
@@ -85,6 +89,7 @@ export class GameRuntimeService {
       const result = await this.sessionService.applyAction(session, action);
       let broadcastMs = 0;
       if (result.ok) {
+        if (result.state.status === 'finished') this.autoPlay.delete(sessionId);
         const broadcastStart = performance.now();
         await this.broadcastViews(session, result.events);
         broadcastMs = performance.now() - broadcastStart;
@@ -102,26 +107,58 @@ export class GameRuntimeService {
    * broadcast can never race a stale snapshot either.
    */
   async broadcastViews(session: GameSession, events: GameEvent[] = []) {
+    // Arm first: the payload carries the turn deadline just computed.
+    this.armClocks(session);
     const viewStart = performance.now();
     const payloads = session.players.map((player) => ({
       userId: player.user.id,
-      payload: this.sessionService.payloadFor(
-        session,
-        player.user.id,
-        events,
-        this.autoPlayedIn(session.id),
-      ),
+      payload: this.payloadFor(session, player.user.id, events),
     }));
     const viewMs = performance.now() - viewStart;
     const emitStart = performance.now();
     for (const { userId, payload } of payloads) {
       this.server.to(userRoom(userId)).emit('game:state', payload);
     }
-    this.armTurnTimer(session);
-    this.armIdleTimer(session);
     this.logger.debug(
       `session ${session.id} views=${viewMs.toFixed(1)}ms emit=${(performance.now() - emitStart).toFixed(1)}ms`,
     );
+  }
+
+  /** One player's payload, with the runtime's auto-play and turn clock. */
+  payloadFor(session: GameSession, userPk: number, events: GameEvent[] = []) {
+    return this.sessionService.payloadFor(
+      session,
+      userPk,
+      events,
+      this.autoPlayedIn(session.id),
+      this.turnDeadlines.get(session.id) ?? null,
+    );
+  }
+
+  /**
+   * Make sure a live session's clocks and bots are running. Timers live in
+   * memory, so after a server restart (deploy, Render waking up) an active
+   * game had no turn clock and a bot seat to move would never move. The
+   * first client to re-subscribe kicks it back into motion.
+   */
+  ensureRunning(session: GameSession) {
+    if (session.status !== GameSessionStatus.ACTIVE) return;
+    if (!this.turnTimers.has(session.id) && !this.gameTimers.has(session.id)) {
+      this.armClocks(session);
+    }
+    void this.runBots(session.id);
+  }
+
+  private armClocks(session: GameSession) {
+    this.armTurnTimer(session);
+    this.armIdleTimer(session);
+    this.armGameClock(session);
+  }
+
+  /** Milliseconds left in the opening deal animation (0 once it's over). */
+  private dealWait(session: GameSession): number {
+    const dealEnd = this.sessionService.dealEndsAt(session);
+    return dealEnd === null ? 0 : Math.max(0, dealEnd - Date.now());
   }
 
   /**
@@ -145,13 +182,19 @@ export class GameRuntimeService {
               session.state,
             );
             if (!this.isAutoSeat(sessionId, currentId)) return { done: true };
+            // Bots hold their first card until the deal animation is over.
+            const wait = this.dealWait(session);
+            if (wait > 0) return { done: false, wait };
             const result = await this.sessionService.applyAction(
               session,
               chooseBotAction(session.state, currentId),
             );
             if (!result.ok) return { done: true };
+            if (result.state.status === 'finished') {
+              this.autoPlay.delete(sessionId);
+            }
             await this.broadcastViews(session, result.events);
-            return { done: result.state.status === 'finished' };
+            return { done: result.state.status === 'finished', wait: 0 };
           })
           .catch((err) => {
             // Runs detached via void — never let a transient failure crash the
@@ -160,6 +203,7 @@ export class GameRuntimeService {
             return { done: true };
           });
         if (step.done) break;
+        if ('wait' in step && step.wait) await sleep(step.wait);
       }
     } finally {
       this.botLoops.delete(sessionId);
@@ -171,13 +215,69 @@ export class GameRuntimeService {
    * Called when a session finishes, restarts, or is abandoned.
    */
   clearSession(sessionId: number) {
-    for (const timers of [this.turnTimers, this.idleTimers]) {
+    this.turnDeadlines.delete(sessionId);
+    for (const timers of [this.turnTimers, this.idleTimers, this.gameTimers]) {
       const timer = timers.get(sessionId);
       if (timer) clearTimeout(timer);
       timers.delete(sessionId);
     }
     this.botLoops.delete(sessionId);
     this.autoPlay.delete(sessionId);
+  }
+
+  /**
+   * A player walked out. Serialized with actions so an in-flight move can't
+   * write the session back over the leave. The seat goes to the bot at
+   * once — the table no longer stalls a full idle window on every turn of
+   * a player who is gone. The last human out abandons the session.
+   */
+  async leave(sessionId: number, userPk: number) {
+    const handOff = await this.sessionService.enqueue(sessionId, async () => {
+      const session = await this.sessionService.findById(sessionId);
+      if (!session || !this.sessionService.isPlayer(session, userPk)) {
+        return false;
+      }
+      await this.sessionService.markLeft(sessionId, userPk);
+      if (session.status !== GameSessionStatus.ACTIVE) return false;
+      if (session.players.every((p) => p.leftAt !== null)) {
+        await this.sessionService.abandon(session);
+        this.clearSession(sessionId);
+        return false;
+      }
+      const seats = this.autoPlay.get(sessionId) ?? new Set<string>();
+      seats.add(String(userPk));
+      this.autoPlay.set(sessionId, seats);
+      await this.broadcastViews(session);
+      return true;
+    });
+    if (handOff) void this.runBots(sessionId);
+  }
+
+  /**
+   * Deal a fresh game in the same seats. Only a finished game can be
+   * restarted — mid-game this would let a losing player reshuffle the
+   * table. Players who already left stay bot-played.
+   */
+  async restart(sessionId: number, userPk: number) {
+    const fresh = await this.sessionService.enqueue(sessionId, async () => {
+      const session = await this.sessionService.findById(sessionId);
+      if (!session || !this.sessionService.isPlayer(session, userPk)) {
+        throw new WsException(`Game session ${sessionId} not found`);
+      }
+      if (session.status !== GameSessionStatus.FINISHED) {
+        throw new WsException('Only a finished game can be restarted');
+      }
+      const restarted = await this.sessionService.restart(session);
+      this.clearSession(sessionId);
+      const gone = restarted.players
+        .filter((p) => p.leftAt !== null)
+        .map((p) => String(p.user.id));
+      if (gone.length) this.autoPlay.set(sessionId, new Set(gone));
+      await this.broadcastViews(restarted);
+      return restarted;
+    });
+    void this.runBots(sessionId);
+    return fresh;
   }
 
   autoPlayedIn(sessionId: number): string[] {
@@ -216,9 +316,10 @@ export class GameRuntimeService {
     if (this.isAutoSeat(session.id, expectedId)) return;
     const limit = session.state.rules.turnTimeLimit;
     const delay =
-      limit === null
+      this.dealWait(session) +
+      (limit === null
         ? IDLE_TAKEOVER_MS
-        : Math.min(IDLE_TAKEOVER_MS, limit * 1000);
+        : Math.min(IDLE_TAKEOVER_MS, limit * 1000));
     const timer = setTimeout(() => {
       void this.sessionService
         .enqueue(session.id, async () => {
@@ -259,10 +360,13 @@ export class GameRuntimeService {
     const existing = this.turnTimers.get(session.id);
     if (existing) clearTimeout(existing);
     this.turnTimers.delete(session.id);
+    this.turnDeadlines.delete(session.id);
     if (session.status !== GameSessionStatus.ACTIVE) return;
     const limit = session.state.rules.turnTimeLimit;
     if (limit === null) return;
     const expectedId = this.sessionService.currentPlayerId(session.state);
+    const turnMs = this.dealWait(session) + limit * 1000;
+    this.turnDeadlines.set(session.id, Date.now() + turnMs);
     const timer = setTimeout(
       () => {
         void this.processAction(
@@ -283,8 +387,49 @@ export class GameRuntimeService {
             ),
           );
       },
-      limit * 1000 + 500,
+      // Small grace past the displayed deadline for in-flight moves.
+      turnMs + 500,
     );
     this.turnTimers.set(session.id, timer);
+  }
+
+  /**
+   * Authoritative total-game clock. The client used to decide the winner
+   * on its own when its local countdown hit zero — every client picked one
+   * independently and the server game kept going. Now the server ends the
+   * game at the deadline (fewest cards wins) and everyone sees the result.
+   */
+  private armGameClock(session: GameSession) {
+    const existing = this.gameTimers.get(session.id);
+    if (existing) clearTimeout(existing);
+    this.gameTimers.delete(session.id);
+    if (session.status !== GameSessionStatus.ACTIVE) return;
+    const endsAt = this.sessionService.gameEndsAt(session);
+    if (endsAt === null) return;
+    const timer = setTimeout(
+      () => {
+        void this.sessionService
+          .enqueue(session.id, async () => {
+            this.gameTimers.delete(session.id);
+            const fresh = await this.sessionService.findById(session.id);
+            if (!fresh || fresh.status !== GameSessionStatus.ACTIVE) return;
+            // A restart moved the deadline — the new clock owns it.
+            const deadline = this.sessionService.gameEndsAt(fresh);
+            if (deadline === null || deadline > Date.now()) return;
+            const result = await this.sessionService.expire(fresh);
+            if (!result.ok) return;
+            this.autoPlay.delete(session.id);
+            await this.broadcastViews(fresh, result.events);
+          })
+          .catch((err) =>
+            this.logger.error(
+              `Game clock failed for session ${session.id}:`,
+              err,
+            ),
+          );
+      },
+      Math.max(0, endsAt - Date.now()),
+    );
+    this.gameTimers.set(session.id, timer);
   }
 }

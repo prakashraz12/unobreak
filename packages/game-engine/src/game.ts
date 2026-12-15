@@ -331,3 +331,31 @@ export function applyAction(
 
   return { ok: true, state: next, events };
 }
+
+/**
+ * The total game clock ran out: the player holding the fewest cards wins
+ * (their team, in team games). Ties go to the earliest seat. Not a player
+ * action — the server calls this when its game deadline fires.
+ */
+export function expireGame(state: GameState): ActionResult {
+  if (state.status !== 'playing')
+    return { ok: false, error: 'Game is finished' };
+  const next = cloneState(state);
+  let winnerIndex = 0;
+  next.players.forEach((p, i) => {
+    if (p.hand.length < next.players[winnerIndex]!.hand.length) winnerIndex = i;
+  });
+  const winner = next.players[winnerIndex]!;
+  next.status = 'finished';
+  next.winnerId = winner.id;
+  next.winningTeam = next.teams?.[winnerIndex] ?? null;
+  next.pendingDraw = null;
+  next.drawnCardId = null;
+  return {
+    ok: true,
+    state: next,
+    events: [
+      { type: 'gameOver', winnerId: winner.id, winningTeam: next.winningTeam },
+    ],
+  };
+}

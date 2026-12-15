@@ -47,7 +47,9 @@ const CustomMatch = ({
   const [starting, setStarting] = useState<number | null>(null);
 
   const players = useMemo(() => match?.players ?? [], [match]);
-  const isHost = players.length > 0 && players[0]!.id === user.id;
+  // creatorId is authoritative; players[0] is only a legacy fallback (the
+  // join table has no order).
+  const isHost = (match?.creatorId ?? players[0]?.id) === user.id;
 
   const mode = duel
     ? '1v1'

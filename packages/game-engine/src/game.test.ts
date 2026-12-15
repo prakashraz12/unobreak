@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyAction, createGame } from './game.js';
+import { applyAction, createGame, expireGame } from './game.js';
 import { classicRules } from './rules.js';
 import type { UnoRules } from './rules.js';
 import type { Card, Color, CardValue, GameState } from './types.js';
@@ -572,5 +572,39 @@ describe('timeout', () => {
     if (!r.ok) return;
     expect(r.state.drawnCardId).toBeNull();
     expect(currentId(r.state)).toBe('b');
+  });
+});
+
+describe('expireGame', () => {
+  it('fewest cards wins, ties go to the earliest seat', () => {
+    const state = createGame({ playerIds: ['a', 'b', 'c'], seed: 3 });
+    state.players[1]!.hand.splice(0, 3);
+    state.players[2]!.hand.splice(0, 3);
+    const r = expireGame(state);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.state.status).toBe('finished');
+    expect(r.state.winnerId).toBe('b');
+    expect(r.events).toEqual([
+      { type: 'gameOver', winnerId: 'b', winningTeam: null },
+    ]);
+    expect(state.status).toBe('playing'); // input untouched
+  });
+
+  it('team games award the winner’s team', () => {
+    const state = createGame({
+      playerIds: ['a', 'b', 'c', 'd'],
+      teams: [0, 1, 0, 1],
+      seed: 3,
+    });
+    state.players[3]!.hand.splice(0, 5);
+    const r = expireGame(state);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.state.winningTeam).toBe(1);
+  });
+
+  it('a finished game cannot expire again', () => {
+    const state = createGame({ playerIds: ['a', 'b'], seed: 3 });
+    state.status = 'finished';
+    expect(expireGame(state).ok).toBe(false);
   });
 });

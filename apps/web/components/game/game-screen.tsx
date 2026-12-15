@@ -108,6 +108,13 @@ export interface GameDriver {
 
   autoPlayed?: boolean;
   resumeControl?: () => void;
+
+  /**
+   * Server-owned deadlines in local-clock ms (online games). When present
+   * the countdowns follow the server, and the server — not this client —
+   * ends the game when the total clock runs out.
+   */
+  clock?: { gameEndsAt: number | null; turnEndsAt: number | null };
 }
 
 interface GameScreenProps {
@@ -160,7 +167,11 @@ const GameScreen = ({
     callUno,
     autoPlayed = false,
     resumeControl,
+    clock,
   } = game;
+  const serverClock = clock !== undefined;
+  const gameEndsAt = clock?.gameEndsAt ?? null;
+  const turnEndsAt = clock?.turnEndsAt ?? null;
 
   const { settings } = useAppSettings();
   const { openSheet } = useSheet();
@@ -174,19 +185,35 @@ const GameScreen = ({
     Record<string, { text: string; key: number }>
   >({});
 
-  const expired = totalGameTime !== null && secondsLeft <= 0;
+  // Online games: the server ends the game when its clock runs out, so a
+  // local zero must not crown a winner on this client alone.
+  const expired = !serverClock && totalGameTime !== null && secondsLeft <= 0;
   const gameOver = view.status === 'finished' || expired;
 
   useNavigationLock(!gameOver);
 
   useEffect(() => {
-    if (totalGameTime === null || gameOver || dealing) return;
+    if (serverClock || totalGameTime === null || gameOver || dealing) return;
     const id = setInterval(
       () => setSecondsLeft((s) => Math.max(0, s - 1)),
       1000,
     );
     return () => clearInterval(id);
-  }, [totalGameTime, gameOver, dealing]);
+  }, [serverClock, totalGameTime, gameOver, dealing]);
+
+  useEffect(() => {
+    if (gameEndsAt === null || gameOver) return;
+    const tick = () =>
+      setSecondsLeft(
+        Math.min(
+          totalGameTime ?? Infinity,
+          Math.max(0, Math.ceil((gameEndsAt - Date.now()) / 1000)),
+        ),
+      );
+    tick();
+    const id = setInterval(tick, 250);
+    return () => clearInterval(id);
+  }, [gameEndsAt, totalGameTime, gameOver]);
 
   useEffect(() => {
     if (!chatMessage) return;
@@ -288,7 +315,20 @@ const GameScreen = ({
     turnTimeout();
   };
   useEffect(() => {
-    if (turnTimeLimit === null || gameOver || dealing) return;
+    if (!serverClock || turnTimeLimit === null || gameOver) return;
+    if (turnEndsAt === null) return;
+    // The server's deadline already includes the deal grace; cap the
+    // display at the turn limit so it reads full while cards are dealt.
+    const limitMs = turnTimeLimit * 1000;
+    const tick = () =>
+      setTurnLeftMs(Math.min(limitMs, Math.max(0, turnEndsAt - Date.now())));
+    tick();
+    const id = setInterval(tick, 100);
+    return () => clearInterval(id);
+  }, [serverClock, turnEndsAt, turnTimeLimit, gameOver]);
+
+  useEffect(() => {
+    if (serverClock || turnTimeLimit === null || gameOver || dealing) return;
     const deadline = Date.now() + turnTimeLimit * 1000;
     setTurnLeftMs(turnTimeLimit * 1000);
     const id = setInterval(() => {
@@ -300,7 +340,14 @@ const GameScreen = ({
       }
     }, 100);
     return () => clearInterval(id);
-  }, [view.currentPlayerId, turnTimeLimit, gameOver, gameCount, dealing]);
+  }, [
+    serverClock,
+    view.currentPlayerId,
+    turnTimeLimit,
+    gameOver,
+    gameCount,
+    dealing,
+  ]);
 
   const timerFor = (playerId: string) =>
     turnTimeLimit !== null && !gameOver && view.currentPlayerId === playerId

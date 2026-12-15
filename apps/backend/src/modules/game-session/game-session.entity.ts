@@ -29,6 +29,14 @@ export class GameSession extends BaseEntity {
   @Column({ type: 'timestamptz', nullable: true })
   finishedAt: Date | null;
 
+  /**
+   * When the current deal started (set on create and restart). The turn
+   * clock, bots and the total game clock all start after the deal grace
+   * that follows it. Null on legacy rows: no game clock.
+   */
+  @Column({ type: 'timestamptz', nullable: true })
+  startedAt: Date | null;
+
   @OneToMany(() => GameSessionPlayer, (player) => player.session, {
     cascade: true,
   })

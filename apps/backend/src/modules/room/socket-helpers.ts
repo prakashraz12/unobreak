@@ -10,22 +10,19 @@ export const gameRoom = (sessionId: number) => `game:${sessionId}`;
 export const userRoom = (userId: number) => `user:${userId}`;
 
 /**
- * Verify the handshake token and seat the socket on its user room.
- * Every gateway on the namespace runs this for its own connections — it is
- * idempotent, so running it twice is harmless.
+ * Verify the handshake token and attach the user to the socket. Runs once
+ * per connection as namespace middleware (see GameGateway.afterInit), so
+ * every handler can rely on `client.data.user`.
  */
 export const authenticateSocket = async (
   client: Socket,
   authService: AuthService,
-): Promise<{ payload: JwtPayload; wasOnline: boolean }> => {
+): Promise<JwtPayload> => {
   const token =
     client.handshake.auth?.token ??
     client.handshake.headers.authorization?.split(' ')[1];
   if (!token) throw new Error('Token not found');
   const payload = await authService.verifyAccessToken(token);
   client.data.user = payload;
-  // Must be read before join() seats this socket on the user room.
-  const wasOnline = client.nsp.adapter.rooms.has(userRoom(payload.sub));
-  await client.join(userRoom(payload.sub));
-  return { payload, wasOnline };
+  return payload;
 };

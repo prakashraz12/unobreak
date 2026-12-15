@@ -10,9 +10,8 @@ import {
   WsException,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { AuthService } from '../auth/auth.service.ts';
 import type { JwtPayload } from '../auth/auth.types.ts';
-import { Match } from '../match/match.entity.ts';
+import { creatorIdOf, Match } from '../match/match.entity.ts';
 import { MatchService } from '../match/match.service.ts';
 import { MatchStatus, MatchType } from '../../common/constant.ts';
 import { GameSessionService } from '../game-session/game-session.service.ts';
@@ -21,7 +20,6 @@ import { UserService } from '../user/user.service.ts';
 import { GameRuntimeService } from './game-runtime.service.ts';
 import { RealtimeService } from './realtime.service.ts';
 import {
-  authenticateSocket,
   gameRoom,
   LOBBY_ROOM,
   matchRoom,
@@ -65,7 +63,6 @@ export class LobbyGateway
   private readonly graceTimers = new Map<number, NodeJS.Timeout>();
 
   constructor(
-    private readonly authService: AuthService,
     private readonly matchService: MatchService,
     private readonly sessionService: GameSessionService,
     private readonly userService: UserService,
@@ -77,39 +74,42 @@ export class LobbyGateway
     this.realtime.server = server;
   }
 
-  async handleConnection(client: Socket): Promise<void> {
-    try {
-      const { payload, wasOnline } = await authenticateSocket(
-        client,
-        this.authService,
-      );
-      await client.join(LOBBY_ROOM);
-      // Reconnect inside the grace window cancels the pending logout —
-      // tickets and presence were never torn down.
-      const grace = this.graceTimers.get(payload.sub);
-      if (grace) {
-        clearTimeout(grace);
-        this.graceTimers.delete(payload.sub);
-      }
-      if (!wasOnline) {
-        await this.userService.setOnline(payload.sub, true);
-        this.server.to(LOBBY_ROOM).emit('presence:update', {
-          userId: payload.userId,
-          isOnline: true,
-        });
-      }
-      client.emit('lobby:joined');
-    } catch {
-      client.disconnect();
+  /** Auth already ran in the namespace middleware — `data.user` is set. */
+  async handleConnection(client: AuthedSocket): Promise<void> {
+    const payload = client.data.user;
+    // Read before join(): any other live socket means they were online.
+    const wasOnline = this.server.sockets.adapter.rooms.has(
+      userRoom(payload.sub),
+    );
+    await client.join([userRoom(payload.sub), LOBBY_ROOM]);
+    // Reconnect inside the grace window cancels the pending logout —
+    // tickets and presence were never torn down.
+    const grace = this.graceTimers.get(payload.sub);
+    if (grace) {
+      clearTimeout(grace);
+      this.graceTimers.delete(payload.sub);
     }
+    if (!wasOnline && !grace) {
+      try {
+        await this.userService.setOnline(payload.sub, true);
+      } catch (err) {
+        console.error(`setOnline failed for ${payload.sub}:`, err);
+      }
+      this.server.to(LOBBY_ROOM).emit('presence:update', {
+        userId: payload.userId,
+        isOnline: true,
+      });
+    }
+    client.emit('lobby:joined');
   }
 
-  async handleDisconnect(client: Socket): Promise<void> {
+  handleDisconnect(client: Socket): void {
     const user = (client.data as { user?: JwtPayload }).user;
     if (!user) return;
     // Other live sockets for this account keep the user online and seated.
     if (this.server.sockets.adapter.rooms.has(userRoom(user.sub))) return;
     // Grace period: mark offline / abandon tickets only if they stay gone.
+    clearTimeout(this.graceTimers.get(user.sub));
     const timer = setTimeout(() => {
       void this.expireDisconnected(user).catch((err) =>
         console.error(`Disconnect cleanup failed for ${user.sub}:`, err),
@@ -127,15 +127,43 @@ export class LobbyGateway
       userId: user.userId,
       isOnline: false,
     });
-    // A vanished client abandons any matches it was still seated in.
-    for (const match of await this.matchService.findOpenByPlayer(user.sub)) {
+    // A vanished client leaves every ticket it was still seated in — a
+    // host's lobby dissolves, a member just frees their seat.
+    for (const open of await this.matchService.findOpenByPlayer(user.sub)) {
+      await this.vacate(open.id, user.sub);
+    }
+  }
+
+  /**
+   * Take `userPk` out of a FINDING ticket: the creator backing out (or the
+   * last player leaving) cancels it, anyone else just frees their seat.
+   */
+  private async vacate(matchId: number, userPk: number) {
+    const match = await this.matchService.findById(matchId);
+    if (
+      match?.status !== MatchStatus.FINDING ||
+      !match.players.some((p) => p.id === userPk)
+    ) {
+      return;
+    }
+    const isCreator = creatorIdOf(match) === userPk;
+    const remaining = match.players.filter((p) => p.id !== userPk);
+    if (isCreator || remaining.length === 0) {
       const cancelled = await this.matchService.setStatus(
-        match.id,
+        matchId,
         MatchStatus.CANCELLED,
       );
+      this.clearDeadline(matchId);
       this.server
-        .to([matchRoom(match.id), LOBBY_ROOM])
+        .to([matchRoom(matchId), LOBBY_ROOM])
         .emit('match:updated', cancelled);
+      return;
+    }
+    const updated = await this.matchService.removePlayer(matchId, userPk);
+    if (updated) {
+      this.server
+        .to([matchRoom(matchId), LOBBY_ROOM])
+        .emit('match:updated', updated);
     }
   }
 
@@ -187,6 +215,9 @@ export class LobbyGateway
     if (!match.players.some((p) => p.id === client.data.user.sub)) {
       throw new WsException('You are not in this match');
     }
+    if (creatorIdOf(match) !== client.data.user.sub) {
+      throw new WsException('Only the match creator can start the search');
+    }
     // If another team pair is already searching, merge them as the enemy
     // team and launch a real 4-player game instead of waiting for bots.
     if (match.type === MatchType.TEAM_2V2) {
@@ -197,7 +228,7 @@ export class LobbyGateway
           this.deadlines.has(m.id) &&
           !m.players.some((p) => match.players.some((q) => q.id === p.id)),
       );
-      if (rival) {
+      if (rival && match.players.length + rival.players.length <= SEATS) {
         this.clearDeadline(rival.id);
         await this.matchService.setStatus(rival.id, MatchStatus.CANCELLED);
         const merged = await this.matchService.addPlayers(match, rival.players);
@@ -333,39 +364,7 @@ export class LobbyGateway
     @MessageBody('matchId') matchId: number,
   ): Promise<void> {
     await client.leave(matchRoom(matchId));
-    const match = await this.matchService.findById(matchId);
-    if (
-      match?.status !== MatchStatus.FINDING ||
-      !match.players.some((p) => p.id === client.data.user.sub)
-    ) {
-      return;
-    }
-    // The creator backing out dissolves the ticket; a member just frees
-    // their seat.
-    const isCreator = match.players[0]?.id === client.data.user.sub;
-    const remaining = match.players.filter(
-      (p) => p.id !== client.data.user.sub,
-    );
-    if (isCreator || remaining.length === 0) {
-      const cancelled = await this.matchService.setStatus(
-        matchId,
-        MatchStatus.CANCELLED,
-      );
-      this.clearDeadline(matchId);
-      this.server
-        .to([matchRoom(matchId), LOBBY_ROOM])
-        .emit('match:updated', cancelled);
-      return;
-    }
-    const updated = await this.matchService.removePlayer(
-      matchId,
-      client.data.user.sub,
-    );
-    if (updated) {
-      this.server
-        .to([matchRoom(matchId), LOBBY_ROOM])
-        .emit('match:updated', updated);
-    }
+    await this.vacate(matchId, client.data.user.sub);
   }
 
   /**
@@ -389,7 +388,7 @@ export class LobbyGateway
     if (
       (match.type === MatchType.TEAM_2V2 ||
         match.type === MatchType.PRIVATE_ROOM) &&
-      match.players[0]?.id !== client.data.user.sub
+      creatorIdOf(match) !== client.data.user.sub
     ) {
       throw new WsException('Only the match creator can start');
     }

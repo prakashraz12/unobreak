@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -5,6 +6,7 @@ import {
   applyAction,
   canPlayCard,
   createGame,
+  expireGame,
   getPlayerView,
   validateAction,
   type ActionResult,
@@ -14,7 +16,7 @@ import {
   type PlayerView,
 } from '@repo/game-engine';
 import { GameSessionStatus, MatchType } from '../../common/constant.ts';
-import { Match } from '../match/match.entity.ts';
+import { creatorIdOf, Match } from '../match/match.entity.ts';
 import { User } from '../user/user.entity.ts';
 import { GameSession } from './game-session.entity.ts';
 import { GameSessionPlayer } from './game-session-player.entity.ts';
@@ -41,9 +43,32 @@ export interface GameStatePayload {
   events: GameEvent[];
   /** Human seats the server is currently playing for (idle takeover). */
   autoPlayed: string[];
+  /**
+   * Monotonic state version. Clients drop any payload older than the one
+   * they already rendered, so a late ack or reordered push can't rewind
+   * the table.
+   */
+  version: number;
+  /** Server clock at send time (ms) — clients derive their clock offset. */
+  serverNow: number;
+  /** When the total game clock runs out (server ms); null = untimed. */
+  gameEndsAt: number | null;
+  /** When the current turn is forfeited (server ms); null = no limit. */
+  turnEndsAt: number | null;
 }
 
-const randomSeed = () => Math.floor(Math.random() * 2 ** 31);
+/**
+ * Time the client needs to play the opening deal animation (28 cards at
+ * 0.3s plus the dealer hand-off). Turn clocks and bots wait this out so
+ * nobody is timed out — or out-played by a bot — while cards are flying.
+ */
+export const DEAL_GRACE_MS = 10_000;
+
+/** Deck seed from a CSPRNG — a guessable seed means a guessable deck. */
+const randomSeed = () => randomInt(0, 2 ** 31);
+
+/** Finished/abandoned sessions kept warm (restart, late reloads). */
+const MAX_CACHED_SESSIONS = 500;
 
 @Injectable()
 export class GameSessionService {
@@ -58,6 +83,19 @@ export class GameSessionService {
    * sufficient; swap for a distributed lock if that ever changes.
    */
   private readonly sessionQueues = new Map<number, Promise<void>>();
+
+  /**
+   * Write-through cache of loaded sessions. The runtime is single-process
+   * and every mutation runs inside `enqueue`, so the in-memory entity is
+   * always the freshest copy — actions skip the 3-join SELECT entirely.
+   */
+  private readonly cache = new Map<number, GameSession>();
+  /** In-flight loads, so concurrent cache misses share one query. */
+  private readonly loading = new Map<number, Promise<GameSession | null>>();
+  /** sessionId -> state version (see GameStatePayload.version). */
+  private readonly versions = new Map<number, number>();
+  /** Seeded from the clock so versions keep rising across restarts. */
+  private versionSeq = Date.now();
 
   constructor(
     @InjectRepository(GameSession)
@@ -132,16 +170,24 @@ export class GameSessionService {
         if (playerIds[i] === '') playerIds[i] = botQueue.shift()!;
       }
       for (const bot of botQueue) playerIds.push(bot);
-    } else if (partner) {
-      const rest = match.players.filter((p) => p.id !== partner.id);
+    } else if (match.type === MatchType.TEAM_2V2) {
+      // Team A = creator + invited partner (seats 0 & 2); everyone else —
+      // e.g. a merged rival pair — is Team B (seats 1 & 3). Seating the
+      // rest by join order used to split a rival pair across both teams
+      // whenever the host had no partner yet.
+      const creatorPk = creatorIdOf(match);
+      const creator = match.players.find((p) => p.id === creatorPk);
+      const rivals = match.players.filter(
+        (p) => p.id !== creator?.id && p.id !== partner?.id,
+      );
       const seatHuman = (seat: number, user: User | undefined) => {
         if (user) seatOfUser.set(user.id, seat);
         playerIds[seat] = user ? String(user.id) : botQueue.shift()!;
       };
-      seatHuman(0, rest[0]);
-      seatHuman(1, rest[1]);
+      seatHuman(0, creator);
+      seatHuman(1, rivals[0]);
       seatHuman(2, partner);
-      seatHuman(3, rest[2]);
+      seatHuman(3, rivals[1]);
       for (const bot of botQueue) playerIds.push(bot);
     } else {
       for (const user of match.players) {
@@ -158,6 +204,7 @@ export class GameSessionService {
     const state = createGame({ playerIds, teams, seed: randomSeed() });
     const session = this.sessions.create({
       match,
+      startedAt: new Date(),
       seed: state.seed,
       state,
       status: GameSessionStatus.ACTIVE,
@@ -169,22 +216,65 @@ export class GameSessionService {
         }),
       ),
     });
-    return this.sessions.save(session);
+    const saved = await this.sessions.save(session);
+    this.remember(saved);
+    this.bumpVersion(saved.id);
+    return saved;
   }
 
   /** Live session for a match, if one was already started. */
-  findActiveByMatch(matchId: number): Promise<GameSession | null> {
-    return this.sessions.findOne({
+  async findActiveByMatch(matchId: number): Promise<GameSession | null> {
+    const row = await this.sessions.findOne({
       where: { match: { id: matchId }, status: GameSessionStatus.ACTIVE },
       relations: { match: true, players: { user: true } },
     });
+    if (!row) return null;
+    // Hand back the cached instance so callers never fork the state.
+    return this.cache.get(row.id) ?? this.remember(row);
   }
 
   findById(id: number): Promise<GameSession | null> {
-    return this.sessions.findOne({
-      where: { id },
-      relations: { match: true, players: { user: true } },
-    });
+    const cached = this.cache.get(id);
+    if (cached) return Promise.resolve(cached);
+    const pending = this.loading.get(id);
+    if (pending) return pending;
+    const load = this.sessions
+      .findOne({
+        where: { id },
+        relations: { match: true, players: { user: true } },
+      })
+      .then((row) => (row ? (this.cache.get(id) ?? this.remember(row)) : null))
+      .finally(() => this.loading.delete(id));
+    this.loading.set(id, load);
+    return load;
+  }
+
+  /** Drop a session from memory (abandoned / no longer needed). */
+  evict(id: number) {
+    this.cache.delete(id);
+    this.versions.delete(id);
+  }
+
+  private remember(session: GameSession): GameSession {
+    this.cache.set(session.id, session);
+    if (this.cache.size > MAX_CACHED_SESSIONS) {
+      // Oldest finished games go first; live ones are never evicted.
+      for (const [id, s] of this.cache) {
+        if (this.cache.size <= MAX_CACHED_SESSIONS) break;
+        if (s.status !== GameSessionStatus.ACTIVE) this.evict(id);
+      }
+    }
+    return session;
+  }
+
+  private bumpVersion(id: number) {
+    this.versionSeq += 1;
+    this.versions.set(id, this.versionSeq);
+  }
+
+  versionOf(id: number): number {
+    if (!this.versions.has(id)) this.bumpVersion(id);
+    return this.versions.get(id)!;
   }
 
   isPlayer(session: GameSession, userPk: number): boolean {
@@ -197,6 +287,7 @@ export class GameSessionService {
     userPk: number,
     events: GameEvent[] = [],
     autoPlayed: string[] = [],
+    turnEndsAt: number | null = null,
   ): GameStatePayload {
     const state = session.state;
     const playerId = String(userPk);
@@ -223,7 +314,39 @@ export class GameSessionService {
       })),
       events,
       autoPlayed,
+      version: this.versionOf(session.id),
+      serverNow: Date.now(),
+      gameEndsAt: this.gameEndsAt(session),
+      turnEndsAt:
+        session.status === GameSessionStatus.ACTIVE ? turnEndsAt : null,
     };
+  }
+
+  /** End of the opening deal animation (ms), or null on legacy rows. */
+  dealEndsAt(session: GameSession): number | null {
+    return session.startedAt
+      ? session.startedAt.getTime() + DEAL_GRACE_MS
+      : null;
+  }
+
+  /** Total-clock deadline (ms), or null when untimed / legacy. */
+  gameEndsAt(session: GameSession): number | null {
+    const total = session.state.rules.totalGameTime;
+    const dealEnd = this.dealEndsAt(session);
+    return total === null || dealEnd === null ? null : dealEnd + total * 1000;
+  }
+
+  /**
+   * The total clock ran out: end the game with the fewest-cards winner and
+   * persist it like any other result. Caller must hold the session queue.
+   */
+  async expire(session: GameSession): Promise<ActionResult> {
+    if (session.status !== GameSessionStatus.ACTIVE) {
+      return { ok: false, error: 'Game session is not active' };
+    }
+    const result = expireGame(session.state);
+    if (result.ok) await this.commit(session, result, 'expire');
+    return result;
   }
 
   /**
@@ -250,32 +373,80 @@ export class GameSessionService {
       return result;
     }
 
-    session.state = result.state;
-    if (result.state.status === 'finished') {
-      session.status = GameSessionStatus.FINISHED;
-      session.finishedAt = new Date();
+    await this.commit(session, result, action.type, engineMs);
+    return result;
+  }
+
+  /**
+   * Persist an engine result. Builds the change first and applies it to the
+   * cached entity only after the write lands — a failed UPDATE leaves memory
+   * on the last good state.
+   */
+  private async commit(
+    session: GameSession,
+    result: Extract<ActionResult, { ok: true }>,
+    label: string,
+    engineMs = 0,
+  ): Promise<void> {
+    const finished = result.state.status === 'finished';
+    const patch: Pick<
+      GameSession,
+      'state' | 'status' | 'finishedAt' | 'winner'
+    > = {
+      state: result.state,
+      status: finished ? GameSessionStatus.FINISHED : session.status,
+      finishedAt: finished ? new Date() : session.finishedAt,
+      winner: session.winner,
+    };
+    const placements = new Map<number, number>();
+    if (finished) {
       if (result.state.winnerId !== null) {
         // Bot seats have non-numeric ids — only humans resolve to a User row.
         const winnerPk = Number(result.state.winnerId);
         if (Number.isInteger(winnerPk)) {
-          session.winner = await this.sessions.manager.findOneBy(User, {
-            id: winnerPk,
-          });
+          patch.winner =
+            session.players.find((p) => p.user.id === winnerPk)?.user ?? null;
         }
       }
       if (result.state.winningTeam !== null) {
         // Team games: every human on the winning team places first.
         for (const player of session.players) {
-          player.placement = player.team === result.state.winningTeam ? 1 : 2;
+          placements.set(
+            player.id,
+            player.team === result.state.winningTeam ? 1 : 2,
+          );
+        }
+      } else if (patch.winner) {
+        for (const player of session.players) {
+          if (player.user.id === patch.winner.id) placements.set(player.id, 1);
         }
       }
     }
     const saveStart = performance.now();
-    await this.sessions.save(session);
+    // One targeted UPDATE — `save` would re-SELECT the row and its cascaded
+    // players just to diff them, on every single move.
+    await this.sessions.update(session.id, {
+      state: patch.state,
+      status: patch.status,
+      finishedAt: patch.finishedAt,
+      winner: patch.winner ? { id: patch.winner.id } : null,
+    } as never);
+    if (placements.size > 0) {
+      await Promise.all(
+        [...placements].map(([id, placement]) =>
+          this.players.update(id, { placement }),
+        ),
+      );
+    }
+    Object.assign(session, patch);
+    for (const player of session.players) {
+      const placement = placements.get(player.id);
+      if (placement !== undefined) player.placement = placement;
+    }
+    this.bumpVersion(session.id);
     this.logger.debug(
-      `session ${session.id} action ${action.type} engine=${engineMs.toFixed(1)}ms save=${(performance.now() - saveStart).toFixed(1)}ms`,
+      `session ${session.id} action ${label} engine=${engineMs.toFixed(1)}ms save=${(performance.now() - saveStart).toFixed(1)}ms`,
     );
-    return result;
   }
 
   /** Same player order, fresh deal, new seed. */
@@ -287,17 +458,29 @@ export class GameSessionService {
       seed: randomSeed(),
     });
     session.status = GameSessionStatus.ACTIVE;
+    session.startedAt = new Date();
     session.finishedAt = null;
     session.winner = null;
-    return this.sessions.save(session);
+    for (const player of session.players) player.placement = null;
+    const saved = await this.sessions.save(session);
+    this.remember(saved);
+    this.bumpVersion(saved.id);
+    return saved;
   }
 
   /** Mark a player as having left the session (forfeit/disconnect). */
   async markLeft(sessionId: number, userPk: number): Promise<void> {
+    const leftAt = new Date();
     await this.players.update(
       { session: { id: sessionId }, user: { id: userPk } },
-      { leftAt: new Date() },
+      { leftAt },
     );
+    // Keep the cached copy in step, or a later cascade save would write
+    // the stale null back.
+    const player = this.cache
+      .get(sessionId)
+      ?.players.find((p) => p.user.id === userPk);
+    if (player) player.leftAt = leftAt;
   }
 
   /**
@@ -305,9 +488,14 @@ export class GameSessionService {
    * loops, turn timers, and rejoin attempts all stop.
    */
   async abandon(session: GameSession): Promise<void> {
+    const finishedAt = new Date();
+    await this.sessions.update(session.id, {
+      status: GameSessionStatus.ABANDONED,
+      finishedAt,
+    });
     session.status = GameSessionStatus.ABANDONED;
-    session.finishedAt = new Date();
-    await this.sessions.save(session);
+    session.finishedAt = finishedAt;
+    this.evict(session.id);
   }
 
   /** Convenience for the gateway: current turn belongs to a bot seat. */

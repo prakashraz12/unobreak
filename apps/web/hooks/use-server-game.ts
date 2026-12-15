@@ -34,6 +34,11 @@ export interface ServerGamePayload {
   }[];
   events: GameEvent[];
   autoPlayed: string[];
+  /** Monotonic server version — older payloads are dropped. */
+  version: number;
+  serverNow: number;
+  gameEndsAt: number | null;
+  turnEndsAt: number | null;
 }
 
 const useServerGame = (sessionId: number, paused = false) => {
@@ -42,6 +47,8 @@ const useServerGame = (sessionId: number, paused = false) => {
   const { triggerToast } = usePopUpToaster();
   const humanId = String(user.id);
   const [payload, setPayload] = useState<ServerGamePayload | null>(null);
+  /** localClock - serverClock, measured on each payload's arrival. */
+  const [clockOffset, setClockOffset] = useState(0);
   const [unoCalled, setUnoCalled] = useState(false);
   const [unoCall, setUnoCall] = useState<{
     playerId: string;
@@ -63,6 +70,22 @@ const useServerGame = (sessionId: number, paused = false) => {
   } | null>(null);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
+  /**
+   * Highest server version rendered. Broadcasts, the initial load and the
+   * restart ack race each other; without this a late ack could rewind the
+   * table to an older state.
+   */
+  const versionRef = useRef(0);
+  const accept = useCallback((p: ServerGamePayload) => {
+    if (p.sessionId !== sessionRef.current) return false;
+    if (p.version < versionRef.current) return false;
+    versionRef.current = p.version;
+    if (typeof p.serverNow === 'number') {
+      setClockOffset(Date.now() - p.serverNow);
+    }
+    setPayload(p);
+    return true;
+  }, []);
 
   const bots = useMemo<BotInfo[]>(() => {
     if (!payload) return [];
@@ -147,17 +170,27 @@ const useServerGame = (sessionId: number, paused = false) => {
   useEffect(() => {
     if (!socket) return;
     setPayload(null);
-    socket
-      .timeout(ACK_TIMEOUT_MS)
-      .emitWithAck('game:state', { sessionId })
-      .then((p: ServerGamePayload) => setPayload(p))
-      .catch(() => triggerToast('Could not load the game', { type: 'error' }));
-  }, [socket, sessionId, triggerToast]);
+    versionRef.current = 0;
+    const load = () =>
+      socket
+        .timeout(ACK_TIMEOUT_MS)
+        .emitWithAck('game:state', { sessionId })
+        .then((p: ServerGamePayload) => void accept(p))
+        .catch(() =>
+          triggerToast('Could not load the game', { type: 'error' }),
+        );
+    if (socket.connected) void load();
+    // Re-sync after every (re)connect: pushes sent while the socket was
+    // down are lost, so the table would otherwise sit on a stale state
+    // until the next move. This also covers the first connect.
+    socket.on('connect', load);
+    return () => {
+      socket.off('connect', load);
+    };
+  }, [socket, sessionId, triggerToast, accept]);
 
   useSocketEvent('game:state', (p: ServerGamePayload) => {
-    if (p.sessionId !== sessionRef.current) return;
-    if (p.events.length) announce(p.events);
-    setPayload(p);
+    if (accept(p) && p.events.length) announce(p.events);
   });
 
   useSocketEvent('game:chat', (p: { playerId: string; text: string }) => {
@@ -205,11 +238,11 @@ const useServerGame = (sessionId: number, paused = false) => {
     socket
       .timeout(ACK_TIMEOUT_MS)
       .emitWithAck('game:restart', { sessionId: sessionRef.current })
-      .then((p: ServerGamePayload) => setPayload(p))
+      .then((p: ServerGamePayload) => void accept(p))
       .catch(() =>
         triggerToast('Could not restart the game', { type: 'error' }),
       );
-  }, [socket, triggerToast]);
+  }, [socket, triggerToast, accept]);
 
   const autoPlayed = payload?.autoPlayed.includes(humanId) ?? false;
 
@@ -217,10 +250,10 @@ const useServerGame = (sessionId: number, paused = false) => {
     socket?.emit('game:resume', { sessionId: sessionRef.current });
   }, [socket]);
 
-  const turnTimeout = useCallback(() => {
-    if (!currentId || currentId !== humanId || autoPlayed) return;
-    void send({ type: 'timeout', playerId: currentId });
-  }, [send, currentId, humanId, autoPlayed]);
+  // The server owns the turn clock (it forfeits the turn itself, and hands
+  // an idle seat to the bot). A client-sent timeout only raced it and
+  // surfaced "Not your turn" toasts, so this is a no-op.
+  const turnTimeout = useCallback(() => {}, []);
 
   const play = useCallback(
     (cardId: string, chosenColor?: Color) =>
@@ -248,6 +281,12 @@ const useServerGame = (sessionId: number, paused = false) => {
       ),
       autoPlayed,
       resumeControl,
+      clock: {
+        gameEndsAt:
+          payload.gameEndsAt == null ? null : payload.gameEndsAt + clockOffset,
+        turnEndsAt:
+          payload.turnEndsAt == null ? null : payload.turnEndsAt + clockOffset,
+      },
       canDraw: gated(payload.canDraw),
       canPass: gated(payload.canPass),
       canChallenge: gated(payload.canChallenge),
@@ -266,6 +305,7 @@ const useServerGame = (sessionId: number, paused = false) => {
     };
   }, [
     payload,
+    clockOffset,
     paused,
     autoPlayed,
     resumeControl,
