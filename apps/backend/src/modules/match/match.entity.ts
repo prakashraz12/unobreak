@@ -1,4 +1,5 @@
 import { Entity, ManyToMany, JoinTable, Column } from 'typeorm';
+import type { HouseRules } from '@repo/game-engine';
 import { User } from '../user/user.entity.ts';
 import { MatchStatus, MatchType } from '../../common/constant.ts';
 import { BaseEntity } from '../../common/entity/base.entity.ts';
@@ -40,6 +41,13 @@ export class Match extends BaseEntity {
    */
   @Column({ type: 'jsonb', nullable: true })
   seats: (number | null)[] | null;
+
+  /**
+   * Custom lobbies: the host's house rules (validated into engine rules
+   * at launch by `rulesFrom`). Null = the default online rules.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  houseRules: HouseRules | null;
 
   /**
    * Server-authoritative matchmaking deadline. When it passes the ticket is

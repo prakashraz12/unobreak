@@ -288,3 +288,85 @@ describe('GameRuntimeService clocks', () => {
     }
   });
 });
+
+describe('GameRuntimeService bot reactions & rematch', () => {
+  it('a bot catches a player who forgot UNO after a short grace', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = makeSession('9');
+      session.state.unoExposed = '9';
+      const { runtime, sessionService } = makeRuntime(session);
+      await runtime.broadcastViews(session);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(sessionService.applyAction).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sessionService.applyAction).toHaveBeenCalledWith(session, {
+        type: 'catch',
+        playerId: 'bot-1',
+      });
+      runtime.clearSession(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a catch does not reset the current player’s turn clock', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = makeSession('9');
+      const { runtime, sessionService } = makeRuntime(session);
+      await runtime.broadcastViews(session);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await runtime.broadcastViews(session, [
+        { type: 'unoCaught', catcherId: 'bot-1', targetId: '9', count: 2 },
+      ]);
+      // Idle takeover still fires 15s after the turn began, not after the catch.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(runtime.autoPlayedIn(1)).toEqual(['9']);
+      runtime.clearSession(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rematch restarts only once every present human has voted', async () => {
+    const session = makeSession('9', GameSessionStatus.FINISHED);
+    session.players.push({
+      user: { id: 10 },
+      seat: 2,
+      team: null,
+      leftAt: null,
+    } as never);
+    const { runtime, sessionService } = makeRuntime(session);
+    const restart = vi.fn(async (s: GameSession) => {
+      s.status = GameSessionStatus.ACTIVE;
+      return s;
+    });
+    Object.assign(sessionService, {
+      isPlayer: () => true,
+      restart,
+    });
+    expect(await runtime.voteRematch(1, 9)).toBe(false);
+    expect(restart).not.toHaveBeenCalled();
+    expect(await runtime.voteRematch(1, 10)).toBe(true);
+    expect(restart).toHaveBeenCalledTimes(1);
+    runtime.clearSession(1);
+  });
+
+  it('players who left do not block a rematch', async () => {
+    const session = makeSession('9', GameSessionStatus.FINISHED);
+    session.players.push({
+      user: { id: 10 },
+      seat: 2,
+      team: null,
+      leftAt: new Date(),
+    } as never);
+    const { runtime, sessionService } = makeRuntime(session);
+    Object.assign(sessionService, {
+      isPlayer: () => true,
+      restart: async (s: GameSession) => s,
+    });
+    expect(await runtime.voteRematch(1, 9)).toBe(true);
+    runtime.clearSession(1);
+  });
+});

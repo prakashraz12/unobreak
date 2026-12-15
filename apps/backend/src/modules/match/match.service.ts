@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, QueryFailedError, Repository } from 'typeorm';
+import { rulesFrom, type HouseRules } from '@repo/game-engine';
 import { creatorIdOf, Match } from './match.entity.ts';
 import { User } from '../user/user.entity.ts';
 import { Friendship } from '../friend/friendship.entity.ts';
@@ -343,5 +344,38 @@ export class MatchService {
     }
     match.seats = seats;
     return this.matchRepository.save(match);
+  }
+
+  /**
+   * Set a custom lobby's house rules. Host only; the input is reduced to
+   * known toggles and allowed times before it is stored.
+   */
+  async setHouseRules(matchId: number, userPk: number, house: HouseRules) {
+    const match = await this.findById(matchId);
+    if (
+      !match ||
+      match.status !== MatchStatus.FINDING ||
+      match.type !== MatchType.PRIVATE_ROOM
+    ) {
+      throw new NotFoundException(`Match ${matchId} not found`);
+    }
+    if (creatorIdOf(match) !== userPk) {
+      throw new BadRequestException('Only the match creator can set rules');
+    }
+    const rules = rulesFrom(house);
+    const clean: HouseRules = {
+      toggles: Object.fromEntries(
+        Object.entries(house?.toggles ?? {}).filter(
+          ([key, on]) => on === true && rules[key as keyof typeof rules],
+        ),
+      ),
+      totalGameTime: rules.totalGameTime ?? undefined,
+      turnTimeLimit: rules.turnTimeLimit ?? undefined,
+    };
+    await this.matchRepository.update({ id: matchId }, {
+      houseRules: clean,
+    } as never);
+    match.houseRules = clean;
+    return match;
   }
 }

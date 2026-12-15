@@ -10,6 +10,7 @@ import {
   WsException,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
+import type { HouseRules } from '@repo/game-engine';
 import type { JwtPayload } from '../auth/auth.types.ts';
 import { creatorIdOf, Match } from '../match/match.entity.ts';
 import { MatchService } from '../match/match.service.ts';
@@ -355,6 +356,22 @@ export class LobbyGateway
     this.server
       .to([matchRoom(match.id), LOBBY_ROOM])
       .emit('match:updated', match);
+    return match;
+  }
+
+  /** Host picks house rules for a custom lobby; everyone seated sees them. */
+  @SubscribeMessage('match:rules')
+  async rules(
+    @ConnectedSocket() client: AuthedSocket,
+    @MessageBody('matchId') matchId: number,
+    @MessageBody('rules') rules: HouseRules,
+  ): Promise<Match> {
+    const match = await this.matchService.setHouseRules(
+      matchId,
+      client.data.user.sub,
+      rules,
+    );
+    this.server.to(matchRoom(match.id)).emit('match:updated', match);
     return match;
   }
 

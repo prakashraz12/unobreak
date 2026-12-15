@@ -3,6 +3,7 @@ import { WsException } from '@nestjs/websockets';
 import { Server } from 'socket.io';
 import {
   chooseBotAction,
+  chooseBotJumpIn,
   type ActionResult,
   type GameAction,
   type GameEvent,
@@ -16,6 +17,18 @@ const BOT_DELAY_MS = 900;
 /** A human who doesn't act within this window is taken over by the bot. */
 const IDLE_TAKEOVER_MS = 15_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const between = (min: number, max: number) =>
+  min + Math.floor(Math.random() * (max - min));
+/** Bots give humans this long to call UNO late before they catch them. */
+const BOT_CATCH_MS: [number, number] = [1800, 3200];
+const BOT_JUMP_IN_MS: [number, number] = [700, 1400];
+const BOT_JUMP_IN_CHANCE = 0.5;
+/** Events that leave the turn where it was (no clock reset). */
+const TURN_NEUTRAL = new Set<GameEvent['type']>([
+  'unoCaught',
+  'unoPenalty',
+  'unoCalled',
+]);
 
 /**
  * Server-side game runtime shared by both gateways: pushes per-player views,
@@ -41,6 +54,10 @@ export class GameRuntimeService {
   private readonly turnDeadlines = new Map<number, number>();
   /** Human seats currently being played by the bot, per session. */
   private readonly autoPlay = new Map<number, Set<string>>();
+  /** Pending out-of-turn bot reactions (catch / jump-in), per session. */
+  private readonly reactions = new Map<number, Set<NodeJS.Timeout>>();
+  /** Rematch votes on a finished game, per session. */
+  private readonly rematchVotes = new Map<number, Set<string>>();
 
   constructor(private readonly sessionService: GameSessionService) {}
 
@@ -107,8 +124,15 @@ export class GameRuntimeService {
    * broadcast can never race a stale snapshot either.
    */
   async broadcastViews(session: GameSession, events: GameEvent[] = []) {
-    // Arm first: the payload carries the turn deadline just computed.
-    this.armClocks(session);
+    // Arm first: the payload carries the turn deadline just computed. A
+    // catch or late UNO call leaves the turn where it was — re-arming then
+    // would hand the current player a fresh clock.
+    const turnNeutral =
+      events.length > 0 && events.every((e) => TURN_NEUTRAL.has(e.type));
+    if (!turnNeutral || !this.turnTimers.has(session.id)) {
+      this.armClocks(session);
+    }
+    this.scheduleReactions(session);
     const viewStart = performance.now();
     const payloads = session.players.map((player) => ({
       userId: player.user.id,
@@ -126,13 +150,123 @@ export class GameRuntimeService {
 
   /** One player's payload, with the runtime's auto-play and turn clock. */
   payloadFor(session: GameSession, userPk: number, events: GameEvent[] = []) {
-    return this.sessionService.payloadFor(
-      session,
-      userPk,
+    return this.sessionService.payloadFor(session, userPk, {
       events,
-      this.autoPlayedIn(session.id),
-      this.turnDeadlines.get(session.id) ?? null,
-    );
+      autoPlayed: this.autoPlayedIn(session.id),
+      turnEndsAt: this.turnDeadlines.get(session.id) ?? null,
+      rematch: this.rematchOf(session),
+    });
+  }
+
+  private rematchOf(session: GameSession) {
+    const votes = this.rematchVotes.get(session.id) ?? new Set<string>();
+    return {
+      votes: [...votes],
+      needed: session.players
+        .filter((p) => p.leftAt === null)
+        .map((p) => String(p.user.id))
+        .filter((id) => !votes.has(id)),
+    };
+  }
+
+  /**
+   * Rematch vote on a finished game. Once every human still at the table
+   * has voted, the same seats get a fresh deal. Returns true when it
+   * restarted.
+   */
+  async voteRematch(sessionId: number, userPk: number): Promise<boolean> {
+    const restarted = await this.sessionService.enqueue(sessionId, async () => {
+      const session = await this.sessionService.findById(sessionId);
+      if (!session || !this.sessionService.isPlayer(session, userPk)) {
+        throw new WsException(`Game session ${sessionId} not found`);
+      }
+      if (session.status !== GameSessionStatus.FINISHED) {
+        throw new WsException('The game is not over yet');
+      }
+      const votes = this.rematchVotes.get(sessionId) ?? new Set<string>();
+      votes.add(String(userPk));
+      this.rematchVotes.set(sessionId, votes);
+      if (this.rematchOf(session).needed.length > 0) {
+        await this.broadcastViews(session);
+        return false;
+      }
+      await this.restartLocked(session);
+      return true;
+    });
+    if (restarted) void this.runBots(sessionId);
+    return restarted;
+  }
+
+  /**
+   * Schedule out-of-turn bot reactions after a state change: a bot seat
+   * catches a player who forgot UNO (after giving them a moment to call it
+   * late), and may jump in with an exact copy of the top card.
+   */
+  private scheduleReactions(session: GameSession) {
+    if (session.status !== GameSessionStatus.ACTIVE) return;
+    if (this.dealWait(session) > 0) return;
+    const state = session.state;
+    const currentId = this.sessionService.currentPlayerId(state);
+    const bots = state.players
+      .map((p) => p.id)
+      .filter((id) => this.isAutoSeat(session.id, id));
+    const exposed = state.unoExposed ?? null;
+    if (exposed !== null) {
+      const catchers = bots.filter((id) => id !== exposed);
+      if (catchers.length > 0) {
+        const catcher = catchers[between(0, catchers.length)]!;
+        this.react(session.id, between(...BOT_CATCH_MS), () => ({
+          type: 'catch',
+          playerId: catcher,
+        }));
+      }
+    }
+    if (state.rules.allowJumpIn) {
+      const jumper = bots.find(
+        (id) => id !== currentId && chooseBotJumpIn(state, id) !== null,
+      );
+      if (jumper && Math.random() < BOT_JUMP_IN_CHANCE) {
+        this.react(session.id, between(...BOT_JUMP_IN_MS), (fresh) =>
+          chooseBotJumpIn(fresh.state, jumper),
+        );
+      }
+    }
+  }
+
+  /** Run one bot reaction later, re-deciding against the then-fresh state. */
+  private react(
+    sessionId: number,
+    delay: number,
+    decide: (session: GameSession) => GameAction | null,
+  ) {
+    const timers = this.reactions.get(sessionId) ?? new Set();
+    this.reactions.set(sessionId, timers);
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      void this.sessionService
+        .enqueue(sessionId, async () => {
+          const session = await this.sessionService.findById(sessionId);
+          if (!session || session.status !== GameSessionStatus.ACTIVE) {
+            return false;
+          }
+          const action = decide(session);
+          if (!action) return false;
+          const result = await this.sessionService.applyAction(session, action);
+          if (!result.ok) return false;
+          if (result.state.status === 'finished') {
+            this.autoPlay.delete(sessionId);
+          }
+          await this.broadcastViews(session, result.events);
+          return true;
+        })
+        .then((acted) => {
+          if (acted) void this.runBots(sessionId);
+        })
+        .catch((err) =>
+          this.logger.error(`Bot reaction failed for ${sessionId}:`, err),
+        );
+    }, delay);
+    timers.add(timer);
   }
 
   /**
@@ -223,6 +357,11 @@ export class GameRuntimeService {
     }
     this.botLoops.delete(sessionId);
     this.autoPlay.delete(sessionId);
+    this.rematchVotes.delete(sessionId);
+    for (const timer of this.reactions.get(sessionId) ?? []) {
+      clearTimeout(timer);
+    }
+    this.reactions.delete(sessionId);
   }
 
   /**
@@ -267,17 +406,22 @@ export class GameRuntimeService {
       if (session.status !== GameSessionStatus.FINISHED) {
         throw new WsException('Only a finished game can be restarted');
       }
-      const restarted = await this.sessionService.restart(session);
-      this.clearSession(sessionId);
-      const gone = restarted.players
-        .filter((p) => p.leftAt !== null)
-        .map((p) => String(p.user.id));
-      if (gone.length) this.autoPlay.set(sessionId, new Set(gone));
-      await this.broadcastViews(restarted);
-      return restarted;
+      return this.restartLocked(session);
     });
     void this.runBots(sessionId);
     return fresh;
+  }
+
+  /** Fresh deal in the same seats. Caller must hold the session queue. */
+  private async restartLocked(session: GameSession) {
+    const restarted = await this.sessionService.restart(session);
+    this.clearSession(session.id);
+    const gone = restarted.players
+      .filter((p) => p.leftAt !== null)
+      .map((p) => String(p.user.id));
+    if (gone.length) this.autoPlay.set(session.id, new Set(gone));
+    await this.broadcastViews(restarted);
+    return restarted;
   }
 
   autoPlayedIn(sessionId: number): string[] {

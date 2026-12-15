@@ -4,16 +4,19 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import {
   applyAction,
+  canJumpIn,
   canPlayCard,
   createGame,
   expireGame,
   getPlayerView,
+  rulesFrom,
   validateAction,
   type ActionResult,
   type GameAction,
   type GameEvent,
   type GameState,
   type PlayerView,
+  type UnoRules,
 } from '@repo/game-engine';
 import { GameSessionStatus, MatchType } from '../../common/constant.ts';
 import { creatorIdOf, Match } from '../match/match.entity.ts';
@@ -29,6 +32,12 @@ export interface GameStatePayload {
   canDraw: boolean;
   canPass: boolean;
   canChallenge: boolean;
+  /** Catch-UNO: someone else forgot to call UNO and can be caught. */
+  canCatch: boolean;
+  /** Catch-UNO: you forgot to call UNO — call it before someone catches you. */
+  canCallUnoLate: boolean;
+  /** The rules this game runs (house rules drive the UI's options). */
+  rules: UnoRules;
   totalGameTime: number | null;
   turnTimeLimit: number | null;
   /** Human seats (engine playerId → identity); bot seats aren't listed. */
@@ -38,11 +47,15 @@ export interface GameStatePayload {
     avatarId: number;
     image: string | null;
     team: number | null;
+    /** Walked out — their seat is bot-played. */
+    left: boolean;
   }[];
   /** Events produced by the action that led to this state (empty on load). */
   events: GameEvent[];
   /** Human seats the server is currently playing for (idle takeover). */
   autoPlayed: string[];
+  /** Rematch vote after the game: who voted, whose vote is still needed. */
+  rematch: { votes: string[]; needed: string[] };
   /**
    * Monotonic state version. Clients drop any payload older than the one
    * they already rendered, so a late ack or reordered push can't rewind
@@ -64,8 +77,18 @@ export interface GameStatePayload {
  */
 export const DEAL_GRACE_MS = 10_000;
 
+export interface PayloadOptions {
+  events?: GameEvent[];
+  autoPlayed?: string[];
+  turnEndsAt?: number | null;
+  rematch?: { votes: string[]; needed: string[] };
+}
+
 /** Deck seed from a CSPRNG — a guessable seed means a guessable deck. */
 const randomSeed = () => randomInt(0, 2 ** 31);
+
+/** Online games without a host's choice: classic plus catch-UNO. */
+const DEFAULT_ONLINE_RULES = { toggles: { unoCatch: true } };
 
 /** Finished/abandoned sessions kept warm (restart, late reloads). */
 const MAX_CACHED_SESSIONS = 500;
@@ -96,6 +119,13 @@ export class GameSessionService {
   private readonly versions = new Map<number, number>();
   /** Seeded from the clock so versions keep rising across restarts. */
   private versionSeq = Date.now();
+  /** Called once per game that ends (stats, ratings, missions). */
+  private readonly finishListeners: ((s: GameSession) => Promise<void>)[] = [];
+
+  /** Subscribe to finished games. Listener failures are logged, not thrown. */
+  onFinished(listener: (session: GameSession) => Promise<void>) {
+    this.finishListeners.push(listener);
+  }
 
   constructor(
     @InjectRepository(GameSession)
@@ -201,7 +231,14 @@ export class GameSessionService {
     const teamed =
       match.type === MatchType.TEAM_2V2 || customSeats?.length === 4;
     const teams = teamed ? playerIds.map((_, seat) => seat % 2) : undefined;
-    const state = createGame({ playerIds, teams, seed: randomSeed() });
+    // Custom lobbies use the host's house rules; every other online game
+    // plays classic rules plus catch-UNO.
+    const rules = rulesFrom(
+      match.type === MatchType.PRIVATE_ROOM && match.houseRules
+        ? match.houseRules
+        : DEFAULT_ONLINE_RULES,
+    );
+    const state = createGame({ playerIds, teams, rules, seed: randomSeed() });
     const session = this.sessions.create({
       match,
       startedAt: new Date(),
@@ -285,24 +322,31 @@ export class GameSessionService {
   payloadFor(
     session: GameSession,
     userPk: number,
-    events: GameEvent[] = [],
-    autoPlayed: string[] = [],
-    turnEndsAt: number | null = null,
+    opts: PayloadOptions = {},
   ): GameStatePayload {
+    const { events = [], autoPlayed = [], turnEndsAt = null } = opts;
     const state = session.state;
     const playerId = String(userPk);
     const view = getPlayerView(state, playerId);
     const can = (type: 'draw' | 'pass' | 'challenge') =>
       view.isYourTurn && validateAction(state, { type, playerId }) === null;
+    const active = session.status === GameSessionStatus.ACTIVE;
+    const exposed = active ? view.unoExposed : null;
     return {
       sessionId: session.id,
       view,
-      playableCardIds: view.isYourTurn
-        ? view.hand.filter((c) => canPlayCard(state, c)).map((c) => c.id)
-        : [],
+      // Out of turn, exact copies of the top card are playable (jump-in).
+      playableCardIds: !active
+        ? []
+        : view.isYourTurn
+          ? view.hand.filter((c) => canPlayCard(state, c)).map((c) => c.id)
+          : view.hand.filter((c) => canJumpIn(state, c)).map((c) => c.id),
       canDraw: can('draw'),
       canPass: can('pass'),
       canChallenge: can('challenge'),
+      canCatch: exposed !== null && exposed !== playerId,
+      canCallUnoLate: exposed === playerId,
+      rules: state.rules,
       totalGameTime: state.rules.totalGameTime,
       turnTimeLimit: state.rules.turnTimeLimit,
       humans: session.players.map((p) => ({
@@ -311,14 +355,15 @@ export class GameSessionService {
         avatarId: p.user.avatarId,
         image: p.user.customProfileImage,
         team: p.team,
+        left: p.leftAt !== null,
       })),
       events,
       autoPlayed,
+      rematch: opts.rematch ?? { votes: [], needed: [] },
       version: this.versionOf(session.id),
       serverNow: Date.now(),
       gameEndsAt: this.gameEndsAt(session),
-      turnEndsAt:
-        session.status === GameSessionStatus.ACTIVE ? turnEndsAt : null,
+      turnEndsAt: active ? turnEndsAt : null,
     };
   }
 
@@ -444,6 +489,14 @@ export class GameSessionService {
       if (placement !== undefined) player.placement = placement;
     }
     this.bumpVersion(session.id);
+    if (finished) {
+      // Detached: stats must never block or fail the move that ended a game.
+      for (const listener of this.finishListeners) {
+        void listener(session).catch((err) =>
+          this.logger.error(`Finish listener failed for ${session.id}`, err),
+        );
+      }
+    }
     this.logger.debug(
       `session ${session.id} action ${label} engine=${engineMs.toFixed(1)}ms save=${(performance.now() - saveStart).toFixed(1)}ms`,
     );

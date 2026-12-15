@@ -102,6 +102,7 @@ export class GameGateway implements OnGatewayInit {
     @MessageBody('text') text: unknown,
   ) {
     if (typeof text !== 'string' || !text.trim() || text.length > 40) {
+      // Quick-chat lines and emoji reactions are both short strings.
       throw new WsException('Invalid chat message');
     }
     await this.requireSessionPlayer(client, sessionId);
@@ -142,6 +143,19 @@ export class GameGateway implements OnGatewayInit {
     );
     await client.join(gameRoom(sessionId));
     return this.gameRuntime.payloadFor(fresh, client.data.user.sub);
+  }
+
+  /** Vote for a rematch; the game restarts once every human has voted. */
+  @SubscribeMessage('game:rematch')
+  async gameRematch(
+    @ConnectedSocket() client: AuthedSocket,
+    @MessageBody('sessionId') sessionId: number,
+  ): Promise<{ ok: true; restarted: boolean }> {
+    const restarted = await this.gameRuntime.voteRematch(
+      sessionId,
+      client.data.user.sub,
+    );
+    return { ok: true, restarted };
   }
 
   @SubscribeMessage('game:leave')

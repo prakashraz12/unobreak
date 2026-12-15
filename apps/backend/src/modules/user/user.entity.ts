@@ -44,6 +44,14 @@ export class User extends BaseEntity {
   @Column({ type: 'boolean', default: false })
   isEmailVerified: boolean;
 
+  /** Ranked (Elo) rating — public Solo games between humans. */
+  @Column({ type: 'int', default: 1000 })
+  rating: number;
+
+  /** Currency earned from daily missions. */
+  @Column({ type: 'int', default: 0 })
+  coins: number;
+
   @Column({ type: 'text', nullable: true })
   customProfileImage: string | null;
 
