@@ -58,6 +58,26 @@ export class GameRuntimeService {
   private readonly reactions = new Map<number, Set<NodeJS.Timeout>>();
   /** Rematch votes on a finished game, per session. */
   private readonly rematchVotes = new Map<number, Set<string>>();
+  /** Tournament tables: sessionId -> tournament id (no rematch/restart). */
+  private readonly tournamentTags = new Map<number, string>();
+  /** Called when every human walked out and the session was abandoned. */
+  private readonly abandonListeners: ((s: GameSession) => void)[] = [];
+
+  tagTournament(sessionId: number, tournamentId: string) {
+    this.tournamentTags.set(sessionId, tournamentId);
+  }
+
+  untagTournament(sessionId: number) {
+    this.tournamentTags.delete(sessionId);
+  }
+
+  tournamentOf(sessionId: number): string | null {
+    return this.tournamentTags.get(sessionId) ?? null;
+  }
+
+  onAbandoned(listener: (session: GameSession) => void) {
+    this.abandonListeners.push(listener);
+  }
 
   constructor(private readonly sessionService: GameSessionService) {}
 
@@ -161,6 +181,7 @@ export class GameRuntimeService {
       autoPlayed: this.autoPlayedIn(session.id),
       turnEndsAt: this.turnDeadlines.get(session.id) ?? null,
       rematch: this.rematchOf(session),
+      tournamentId: this.tournamentOf(session.id),
     });
   }
 
@@ -195,6 +216,9 @@ export class GameRuntimeService {
       }
       if (session.status !== GameSessionStatus.FINISHED) {
         throw new WsException('The game is not over yet');
+      }
+      if (this.tournamentTags.has(sessionId)) {
+        throw new WsException('Tournament games have no rematch');
       }
       const votes = this.rematchVotes.get(sessionId) ?? new Set<string>();
       votes.add(String(userPk));
@@ -394,6 +418,13 @@ export class GameRuntimeService {
       if (session.players.every((p) => p.leftAt !== null)) {
         await this.sessionService.abandon(session);
         this.clearSession(sessionId);
+        for (const listener of this.abandonListeners) {
+          try {
+            listener(session);
+          } catch (err) {
+            this.logger.error(`Abandon listener failed for ${sessionId}`, err);
+          }
+        }
         return false;
       }
       const seats = this.autoPlay.get(sessionId) ?? new Set<string>();
@@ -418,6 +449,9 @@ export class GameRuntimeService {
       }
       if (session.status !== GameSessionStatus.FINISHED) {
         throw new WsException('Only a finished game can be restarted');
+      }
+      if (this.tournamentTags.has(sessionId)) {
+        throw new WsException('Tournament games cannot be restarted');
       }
       return this.restartLocked(session);
     });

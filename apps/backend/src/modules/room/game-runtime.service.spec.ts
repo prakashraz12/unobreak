@@ -315,7 +315,7 @@ describe('GameRuntimeService bot reactions & rematch', () => {
     vi.useFakeTimers();
     try {
       const session = makeSession('9');
-      const { runtime, sessionService } = makeRuntime(session);
+      const { runtime } = makeRuntime(session);
       await runtime.broadcastViews(session);
       await vi.advanceTimersByTimeAsync(10_000);
       await runtime.broadcastViews(session, [
@@ -368,6 +368,29 @@ describe('GameRuntimeService bot reactions & rematch', () => {
       restart: async (s: GameSession) => s,
     });
     expect(await runtime.voteRematch(1, 9)).toBe(true);
+    runtime.clearSession(1);
+  });
+
+  it('tournament tables refuse rematch and restart', async () => {
+    const session = makeSession('9', GameSessionStatus.FINISHED);
+    const { runtime, sessionService } = makeRuntime(session);
+    const restart = vi.fn(async (s: GameSession) => s);
+    const payloadFor = vi.fn(() => ({}));
+    Object.assign(sessionService, {
+      isPlayer: () => true,
+      restart,
+      payloadFor,
+    });
+    runtime.tagTournament(1, 't-1');
+    await expect(runtime.voteRematch(1, 9)).rejects.toThrow();
+    await expect(runtime.restart(1, 9)).rejects.toThrow();
+    expect(restart).not.toHaveBeenCalled();
+    runtime.payloadFor(session, 9);
+    expect(payloadFor).toHaveBeenCalledWith(
+      session,
+      9,
+      expect.objectContaining({ tournamentId: 't-1' }),
+    );
     runtime.clearSession(1);
   });
 });

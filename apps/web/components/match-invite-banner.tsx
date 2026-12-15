@@ -3,12 +3,15 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { useGame } from '../context/game-context';
-import {
-  INVITE_TTL_MS,
-  useMatchInvite,
-} from '../providers/match-invite-provider';
+import { useMatchInvite } from '../providers/match-invite-provider';
 
-const Countdown = ({ expiresAt }: { expiresAt: number }) => {
+const Countdown = ({
+  expiresAt,
+  ttlMs,
+}: {
+  expiresAt: number;
+  ttlMs: number;
+}) => {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 200);
@@ -40,7 +43,7 @@ const Countdown = ({ expiresAt }: { expiresAt: number }) => {
           strokeLinecap="round"
           pathLength={1}
           strokeDasharray="1 1"
-          strokeDashoffset={1 - left / INVITE_TTL_MS}
+          strokeDashoffset={1 - left / ttlMs}
         />
       </svg>
       <span className="font-display text-sm font-black text-[#6b2f00]">
@@ -80,10 +83,14 @@ const MatchInviteBanner = () => {
             }
             className="pointer-events-auto flex items-center gap-4 rounded-2xl border-2 border-[#6b2f00] bg-white/95 px-5 py-3 shadow-lg"
           >
-            <Countdown expiresAt={invite.expiresAt} />
+            <Countdown expiresAt={invite.expiresAt} ttlMs={invite.ttlMs} />
             <span className="font-display text-base font-black uppercase italic text-[#6b2f00]">
               {invite.from.name} invites you to a{' '}
-              {invite.type === 'TEAM_2V2' ? '2v2 match' : 'custom match'}
+              {invite.type === 'TEAM_2V2'
+                ? '2v2 match'
+                : invite.type === 'TOURNAMENT'
+                  ? 'tournament'
+                  : 'custom match'}
               {invites.length > 1 && ` (+${invites.length - 1} more)`}
             </span>
             <button

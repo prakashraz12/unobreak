@@ -152,6 +152,8 @@ export interface GameDriver {
     total: number;
     onVote: () => void;
   };
+  /** Tournament round: game-over returns to the bracket, not the menu. */
+  tournamentId?: string | null;
 }
 
 interface GameScreenProps {
@@ -211,6 +213,7 @@ const GameScreen = ({
     callUnoLate,
     rules,
     rematch,
+    tournamentId = null,
   } = game;
   const [swapCardId, setSwapCardId] = useState<string | null>(null);
   const serverClock = clock !== undefined;
@@ -1100,7 +1103,12 @@ const GameScreen = ({
             }
             winnerName={winnerName}
             winnerAvatar={winnerAvatar}
-            onHome={() => router.push('/menu')}
+            onHome={() =>
+              router.push(
+                tournamentId ? `/tournament/${tournamentId}` : '/menu',
+              )
+            }
+            homeLabel={tournamentId ? 'Bracket' : undefined}
             rematch={rematch}
           />
         )}

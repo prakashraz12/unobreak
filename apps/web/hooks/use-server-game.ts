@@ -40,6 +40,8 @@ export interface ServerGamePayload {
   events: GameEvent[];
   autoPlayed: string[];
   rematch: { votes: string[]; needed: string[] };
+  /** Tournament round: no rematch, game-over returns to the bracket. */
+  tournamentId: string | null;
   /** Monotonic server version — older payloads are dropped. */
   version: number;
   serverNow: number;
@@ -351,12 +353,15 @@ const useServerGame = (sessionId: number, paused = false) => {
       catchUno: () => void send({ type: 'catch', playerId: humanId }),
       callUnoLate: () => void send({ type: 'callUno', playerId: humanId }),
       rules: payload.rules,
-      rematch: {
-        voted: votedRematch || payload.rematch.votes.includes(humanId),
-        votes: payload.rematch.votes.length,
-        total: payload.rematch.votes.length + payload.rematch.needed.length,
-        onVote: voteRematch,
-      },
+      rematch: payload.tournamentId
+        ? undefined
+        : {
+            voted: votedRematch || payload.rematch.votes.includes(humanId),
+            votes: payload.rematch.votes.length,
+            total: payload.rematch.votes.length + payload.rematch.needed.length,
+            onVote: voteRematch,
+          },
+      tournamentId: payload.tournamentId ?? null,
       unoCalled,
       colorPick,
       unoCall,

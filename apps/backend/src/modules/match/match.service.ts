@@ -16,6 +16,23 @@ import {
 } from '../../common/constant.ts';
 
 const SEATS = 4;
+
+/**
+ * Keep only known toggles that are on and the allowed times — what the
+ * engine would actually run — so stored rules can't carry junk.
+ */
+export const cleanHouseRules = (house: HouseRules): HouseRules => {
+  const rules = rulesFrom(house);
+  return {
+    toggles: Object.fromEntries(
+      Object.entries(house?.toggles ?? {}).filter(
+        ([key, on]) => on === true && rules[key as keyof typeof rules],
+      ),
+    ),
+    totalGameTime: rules.totalGameTime ?? undefined,
+    turnTimeLimit: rules.turnTimeLimit ?? undefined,
+  };
+};
 /** PostgreSQL unique-violation code — used for idempotency fallbacks. */
 const PG_UNIQUE_VIOLATION = '23505';
 
@@ -125,6 +142,40 @@ export class MatchService {
       }
       throw err;
     }
+  }
+
+  /**
+   * A table launched straight into play (tournament rounds): no lobby, no
+   * queue. `seats` null = seat players in order with bots after; a layout
+   * pins each seat (null = bot). Players load by users.id.
+   */
+  async createTableMatch(opts: {
+    playerPks: number[];
+    creatorId: number;
+    seats: (number | null)[] | null;
+    houseRules: HouseRules | null;
+  }): Promise<Match> {
+    const players = opts.playerPks.length
+      ? await this.matchRepository.manager
+          .getRepository(User)
+          .createQueryBuilder('u')
+          .where('u.id IN (:...ids)', { ids: opts.playerPks })
+          .getMany()
+      : [];
+    const order = new Map(opts.playerPks.map((pk, i) => [pk, i]));
+    players.sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+    const match = this.matchRepository.create({
+      players,
+      creatorId: opts.creatorId,
+      status: MatchStatus.JOINED,
+      type: MatchType.PRIVATE_ROOM,
+      seats: opts.seats,
+      houseRules: opts.houseRules,
+      partnerId: null,
+      expiresAt: null,
+      requestId: null,
+    });
+    return this.matchRepository.save(match);
   }
 
   async findById(matchId: number) {
@@ -362,16 +413,7 @@ export class MatchService {
     if (creatorIdOf(match) !== userPk) {
       throw new BadRequestException('Only the match creator can set rules');
     }
-    const rules = rulesFrom(house);
-    const clean: HouseRules = {
-      toggles: Object.fromEntries(
-        Object.entries(house?.toggles ?? {}).filter(
-          ([key, on]) => on === true && rules[key as keyof typeof rules],
-        ),
-      ),
-      totalGameTime: rules.totalGameTime ?? undefined,
-      turnTimeLimit: rules.turnTimeLimit ?? undefined,
-    };
+    const clean = cleanHouseRules(house);
     await this.matchRepository.update({ id: matchId }, {
       houseRules: clean,
     } as never);

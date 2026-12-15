@@ -14,17 +14,23 @@ import MatchInviteBanner from '../components/match-invite-banner';
 import { usePopUpToaster } from '../components/pop-up-toaster';
 
 export interface MatchInvite {
+  /** 0 for tournament invites (they carry tournamentId instead). */
   matchId: number;
-  type: 'TEAM_2V2' | 'PRIVATE_ROOM';
-  from: { userId: number; name: string; avatarId: number };
-
+  type: 'TEAM_2V2' | 'PRIVATE_ROOM' | 'TOURNAMENT';
+  from: { userId: number; name: string; avatarId?: number };
+  tournamentId?: string;
   expiresAt: number;
+  /** How long the invite was valid for (drives the countdown ring). */
+  ttlMs: number;
 }
 
 export const INVITE_TTL_MS = 5_000;
 
 const inviteKey = (invite: MatchInvite) =>
-  `${invite.matchId}:${invite.from.userId}`;
+  `${invite.tournamentId ?? invite.matchId}:${invite.from.userId}`;
+
+/** Tournament invites stay open longer: there's a lobby to fill. */
+const TOURNAMENT_INVITE_TTL_MS = 30_000;
 
 interface MatchInviteContextValue {
   invites: MatchInvite[];
@@ -62,26 +68,56 @@ export const MatchInviteProvider = ({ children }: { children: ReactNode }) => {
 
   const decline = (invite: MatchInvite) => {
     removeInvite(inviteKey(invite));
+    if (invite.tournamentId) {
+      socket?.emit('tournament:decline', { tournamentId: invite.tournamentId });
+      return;
+    }
     socket?.emit('match:decline', {
       matchId: invite.matchId,
       fromUserId: invite.from.userId,
     });
   };
 
-  useSocketEvent('match:invite', (payload: Omit<MatchInvite, 'expiresAt'>) => {
-    if (payload.type !== 'TEAM_2V2' && payload.type !== 'PRIVATE_ROOM') {
-      return;
-    }
-    const invite = { ...payload, expiresAt: Date.now() + INVITE_TTL_MS };
+  const addInvite = (invite: MatchInvite) => {
     const key = inviteKey(invite);
     setInvites((prev) => [...prev.filter((i) => inviteKey(i) !== key), invite]);
     const existing = timers.current.get(key);
     if (existing) clearTimeout(existing);
     timers.current.set(
       key,
-      setTimeout(() => decline(invite), INVITE_TTL_MS),
+      setTimeout(() => decline(invite), invite.ttlMs),
     );
-  });
+  };
+
+  useSocketEvent(
+    'match:invite',
+    (payload: Omit<MatchInvite, 'expiresAt' | 'ttlMs'>) => {
+      if (payload.type !== 'TEAM_2V2' && payload.type !== 'PRIVATE_ROOM') {
+        return;
+      }
+      addInvite({
+        ...payload,
+        expiresAt: Date.now() + INVITE_TTL_MS,
+        ttlMs: INVITE_TTL_MS,
+      });
+    },
+  );
+
+  useSocketEvent(
+    'tournament:invite',
+    (payload: {
+      tournamentId: string;
+      from: { userId: number; name: string };
+    }) =>
+      addInvite({
+        matchId: 0,
+        type: 'TOURNAMENT',
+        tournamentId: payload.tournamentId,
+        from: payload.from,
+        expiresAt: Date.now() + TOURNAMENT_INVITE_TTL_MS,
+        ttlMs: TOURNAMENT_INVITE_TTL_MS,
+      }),
+  );
 
   useSocketEvent(
     'match:declined',
@@ -96,7 +132,25 @@ export const MatchInviteProvider = ({ children }: { children: ReactNode }) => {
     joinRequest,
     acceptInvite: (invite) => {
       removeInvite(inviteKey(invite));
-      setJoinRequest({ matchId: invite.matchId, type: invite.type });
+      if (invite.tournamentId) {
+        const id = invite.tournamentId;
+        void socket
+          ?.timeout(5000)
+          .emitWithAck('tournament:join', { tournamentId: id })
+          // Server errors never ack (they arrive as `exception`), so a
+          // refused join surfaces as the timeout.
+          .then(() => router.push(`/tournament/${id}`))
+          .catch(() =>
+            triggerToast('That tournament is no longer open', {
+              type: 'error',
+            }),
+          );
+        return;
+      }
+      setJoinRequest({
+        matchId: invite.matchId,
+        type: invite.type as 'TEAM_2V2' | 'PRIVATE_ROOM',
+      });
       if (pathname !== '/menu') router.push('/menu');
     },
     declineInvite: decline,

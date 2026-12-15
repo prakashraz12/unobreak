@@ -194,6 +194,7 @@ const GameTableContent = () => {
           onFriends={() => setTeam(true)}
           onCustom={() => setCustom(true)}
           onDuel={() => setDuel(true)}
+          onTournament={() => router.push('/tournament/new')}
           soloLoading={false}
         />
       </div>

@@ -56,6 +56,8 @@ export interface GameStatePayload {
   autoPlayed: string[];
   /** Rematch vote after the game: who voted, whose vote is still needed. */
   rematch: { votes: string[]; needed: string[] };
+  /** Set when this table is a tournament round (no rematch; back to bracket). */
+  tournamentId: string | null;
   /**
    * Monotonic state version. Clients drop any payload older than the one
    * they already rendered, so a late ack or reordered push can't rewind
@@ -82,6 +84,7 @@ export interface PayloadOptions {
   autoPlayed?: string[];
   turnEndsAt?: number | null;
   rematch?: { votes: string[]; needed: string[] };
+  tournamentId?: string | null;
 }
 
 /** Deck seed from a CSPRNG — a guessable seed means a guessable deck. */
@@ -386,6 +389,7 @@ export class GameSessionService {
       events,
       autoPlayed,
       rematch: opts.rematch ?? { votes: [], needed: [] },
+      tournamentId: opts.tournamentId ?? null,
       version: this.versionOf(session.id),
       serverNow: Date.now(),
       gameEndsAt: this.gameEndsAt(session),

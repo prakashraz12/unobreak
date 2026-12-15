@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useSocket } from '@repo/socket';
+import { useRouter } from 'next/navigation';
+import { useSocket, useSocketEvent } from '@repo/socket';
 import useServerGame from '../../../../hooks/use-server-game';
 import { useMatchInvite } from '../../../../providers/match-invite-provider';
 import FullScreenLoader from '../../../full-screen-loader';
@@ -37,6 +38,17 @@ const ServerGameScreen = ({ sessionId }: { sessionId: number }) => {
       );
     };
   }, [socket, sessionId]);
+
+  // Tournament: the next round (the final) can be dealt while you're
+  // still looking at this table's result — follow it.
+  const router = useRouter();
+  const tournamentId = game?.tournamentId ?? null;
+  useSocketEvent(
+    'game:started',
+    ({ sessionId: next }: { sessionId: number }) => {
+      if (tournamentId && next !== sessionId) router.push(`/play/${next}`);
+    },
+  );
 
   if (!game) return <FullScreenLoader />;
   return <GameScreen game={game} dealing={dealing} setDealing={setDealing} />;

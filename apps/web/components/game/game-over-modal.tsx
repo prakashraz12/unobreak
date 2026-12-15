@@ -210,6 +210,8 @@ interface GameOverModalProps {
   winnerName: string;
   winnerAvatar: { avatarId: number; image?: string | null };
   onHome: () => void;
+  /** Where Return goes, when not home (e.g. the tournament bracket). */
+  homeLabel?: string;
   /** Online games: vote for a rematch instead of going home. */
   rematch?: {
     voted: boolean;
@@ -224,6 +226,7 @@ const GameOverModal = ({
   winnerName,
   winnerAvatar,
   onHome,
+  homeLabel,
   rematch,
 }: GameOverModalProps) => {
   const reducedMotion = useReducedMotion();
@@ -399,7 +402,9 @@ const GameOverModal = ({
             <br />
             {waiting
               ? `Waiting for rematch votes ${rematch!.votes}/${rematch!.total}`
-              : `Returning home in ${secondsLeft}s`}
+              : homeLabel
+                ? `Back to the ${homeLabel.toLowerCase()} in ${secondsLeft}s`
+                : `Returning home in ${secondsLeft}s`}
           </p>
 
           <div className="mt-11.5 flex items-center gap-4">
@@ -408,7 +413,7 @@ const GameOverModal = ({
               onClick={onHome}
               className="relative h-11.25 w-31.5 overflow-hidden isolate rounded-xl border-2 border-[#2b8f12] bg-linear-to-b from-[#9cf24f] to-[#43c21f] font-display text-[22px] font-black text-white shadow-[inset_0_-4px_0_#2b8f12,0_4px_10px_rgba(0,0,0,0.35)] outline-none transition-transform duration-150 [-webkit-text-stroke:3px_#1e6b0c] [paint-order:stroke_fill] before:absolute before:inset-x-0 before:top-0 before:h-1/2 before:bg-linear-to-b before:-z-10 before:from-white/50 before:to-white/0 hover:scale-105 active:translate-y-px"
             >
-              Return
+              {homeLabel ?? 'Return'}
             </button>
             {rematch && (
               <button
