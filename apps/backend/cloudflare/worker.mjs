@@ -30,10 +30,12 @@ export class UnobreakBackend extends DurableObject {
   async bootstrap() {
     const engine = new SocketEngine();
     const app = await NestFactory.create(
-      BackendModule.register(
-        { driver: pg, migrationsRun: false, migrations: [], retryAttempts: 1 },
-        { ai: this.env.AI, rateLimiter: this.env.CHAT_RATE_LIMITER },
-      ),
+      BackendModule.register({
+        driver: pg,
+        migrationsRun: false,
+        migrations: [],
+        retryAttempts: 1,
+      }),
       new ExpressAdapter(),
       { abortOnError: false, logger: ['error', 'warn'] },
     );

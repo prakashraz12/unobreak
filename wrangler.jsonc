@@ -9,14 +9,6 @@
     "@fastify/static": "./apps/backend/cloudflare/optional-module.mjs",
   },
   "workers_dev": true,
-  "ai": { "binding": "AI" },
-  "ratelimits": [
-    {
-      "name": "CHAT_RATE_LIMITER",
-      "namespace_id": "81302841",
-      "simple": { "limit": 5, "period": 60 },
-    },
-  ],
   "vars": {
     "NODE_ENV": "production",
     "DATABASE_SSL": "true",
