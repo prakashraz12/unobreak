@@ -10,4 +10,6 @@ DATABASE_URL="$BACKEND_MIGRATION_DATABASE_URL" \
   pnpm --filter backend exec node --import tsx ./node_modules/typeorm/cli.js \
     migration:run -d src/database/data-source.ts
 
-WRANGLER_BUILD_PLATFORM=node pnpm dlx wrangler@4.173.1 deploy
+commit=$(git rev-parse --short HEAD)
+WRANGLER_BUILD_PLATFORM=node pnpm dlx wrangler@4.173.1 deploy \
+  --message "Deploy Unobreak backend from $commit"
