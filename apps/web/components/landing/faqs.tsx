@@ -1,4 +1,4 @@
-const FAQS = [
+export const FAQS = [
   {
     q: 'Is UnoBreak free to play?',
     a: 'Yes — completely free. No downloads, no installs. Open your browser and you are at the table.',

@@ -29,6 +29,10 @@ export default function LandingFooter() {
           <p className="text-[11px] font-bold text-[#0d3d55]/90">
             © {new Date().getFullYear()} UnoBreak. All rights reserved.
           </p>
+          <p className="max-w-md text-center text-[10px] font-semibold text-[#0d3d55]/70">
+            UNO is a registered trademark of Mattel, Inc. UnoBreak is an
+            independent game, not affiliated with or endorsed by Mattel.
+          </p>
         </div>
       </div>
     </footer>

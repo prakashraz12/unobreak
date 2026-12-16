@@ -11,6 +11,7 @@ import AppProvider from '../providers/app-provider';
 import SheetProvider from '../providers/sheet-provider';
 import ModalProvider from '../providers/modal-provider';
 import NavigationGuardProvider from '../providers/navigation-guard';
+import { SITE_URL } from '../lib/site';
 
 const poppins = Poppins({
   subsets: ['latin'],
@@ -26,10 +27,8 @@ const geistMono = localFont({
   variable: '--font-geist-mono',
 });
 
-const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000';
-
 export const metadata: Metadata = {
-  metadataBase: new URL(siteUrl),
+  metadataBase: new URL(SITE_URL),
   title: {
     default: 'UnoBreak — Play UNO Online with Friends',
     template: '%s | UnoBreak',
@@ -51,26 +50,19 @@ export const metadata: Metadata = {
   creator: 'Prakash Shrestha',
   openGraph: {
     type: 'website',
-    url: siteUrl,
+    url: '/',
     siteName: 'UnoBreak',
     title: 'UnoBreak — Play UNO Online with Friends',
     description:
       'The classic card game, reimagined. Play UNO online free: solo vs bots, 1v1 duels, 2v2 teams, or private rooms with friends.',
-    images: [
-      {
-        url: '/hero/your-room-your-rules.jpg',
-        width: 1200,
-        height: 630,
-        alt: 'UnoBreak — play UNO online with friends',
-      },
-    ],
+    // Image: app/opengraph-image.tsx (1200×630, generated at build).
   },
   twitter: {
     card: 'summary_large_image',
     title: 'UnoBreak — Play UNO Online with Friends',
     description:
       'The classic card game, reimagined. Play UNO online free: solo vs bots, 1v1 duels, 2v2 teams, or private rooms with friends.',
-    images: ['/hero/your-room-your-rules.jpg'],
+    // Image: app/twitter-image.tsx.
   },
   robots: {
     index: true,

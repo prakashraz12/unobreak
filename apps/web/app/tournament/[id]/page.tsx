@@ -1,4 +1,8 @@
+import type { Metadata } from 'next';
+import { noIndex } from '../../../lib/no-index';
 import TournamentScreen from '../../../components/tournament/tournament-screen';
+
+export const metadata: Metadata = { ...noIndex, title: 'Tournament' };
 
 interface TournamentPageProps {
   params: Promise<{ id: string }>;
