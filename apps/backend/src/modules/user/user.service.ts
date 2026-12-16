@@ -1,3 +1,5 @@
+import { randomBytes, scrypt } from 'node:crypto';
+import { promisify } from 'node:util';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -8,6 +10,20 @@ import { generateUserId } from '../../util/generate-userid.js';
 import { CreateUserDto, UserEntryListQueryDTO } from './user.dto.js';
 import { clampPageSize } from '../../common/dto/pagination.dto.ts';
 import { getPaginationResponse } from '../../common/utils/get-peginated-response.ts';
+
+const derivePasswordKey = promisify(scrypt) as (
+  password: string,
+  salt: Buffer,
+  keyLength: number,
+  options: { N: number; r: number; p: number },
+) => Promise<Buffer>;
+
+async function hashPassword(password: string): Promise<string> {
+  const salt = randomBytes(16);
+  const options = { N: 16_384, r: 8, p: 5 };
+  const hash = await derivePasswordKey(password, salt, 32, options);
+  return `scrypt$${options.N}$${options.r}$${options.p}$${salt.toString('base64url')}$${hash.toString('base64url')}`;
+}
 
 @Injectable()
 export class UserService {
@@ -168,6 +184,7 @@ export class UserService {
     }
     const user = {
       ...data,
+      password: await hashPassword(data.password),
       userId: generatedUserId,
       activity: { isOnline: true, lastActive: new Date() },
     };

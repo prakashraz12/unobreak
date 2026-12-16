@@ -1,0 +1,26 @@
+{
+  "name": "unobreak-backend",
+  "main": "apps/backend/cloudflare/worker.mjs",
+  "compatibility_date": "2026-12-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "alias": {
+    "@nestjs/microservices": "./apps/backend/cloudflare/optional-module.mjs",
+    "@nestjs/microservices/microservices-module.js": "./apps/backend/cloudflare/optional-module.mjs",
+    "@fastify/static": "./apps/backend/cloudflare/optional-module.mjs",
+  },
+  "workers_dev": true,
+  "vars": {
+    "NODE_ENV": "production",
+    "DATABASE_SSL": "true",
+    "DATABASE_POOL_SIZE": "2",
+    "GOOGLE_CLIENT_ID": "893608107686-qt8r3hfmrfql8jjvq85t0urvmqir6aqs.apps.googleusercontent.com",
+    "CORS_ORIGIN": "https://unobreak.online,https://www.unobreak.online,https://unobreak.prakashraz.com,https://unobreak-pr-1.rzprakash16.workers.dev",
+  },
+  "secrets": {
+    "required": ["DATABASE_URL", "JWT_SECRET"],
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "BACKEND", "class_name": "UnobreakBackend" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["UnobreakBackend"] }],
+}

@@ -2,7 +2,14 @@ import 'reflect-metadata';
 import { DataSource } from 'typeorm';
 import { envSchema } from '../config/env.validation.js';
 
-const env = envSchema.parse(process.env);
+const env = envSchema
+  .pick({
+    DATABASE_URL: true,
+    DATABASE_SSL: true,
+    DATABASE_POOL_SIZE: true,
+    DATABASE_LOGGING: true,
+  })
+  .parse(process.env);
 
 export const AppDataSource = new DataSource({
   type: 'postgres',

@@ -54,6 +54,43 @@ Or a single package:
 pnpm build --filter=web
 ```
 
+### Deploy the API on Cloudflare Workers Free
+
+The backend Worker runs the NestJS API and Socket.IO WebSocket transport in a
+SQLite-backed Durable Object. It uses one object because the existing lobby
+and active game timers share process memory. PostgreSQL remains the application
+database.
+
+From `apps/backend`, run `pnpm migration:run` against the PostgreSQL database
+with `DATABASE_URL` in the local `.env` file. For deployment,
+put `DATABASE_URL` and `JWT_SECRET` in a private dotenv file outside the checkout. Cloudinary
+credentials in that file enable custom avatar uploads.
+
+From the workspace root, build the backend before invoking Wrangler. Use the
+Node bundling platform so TypeORM loads its PostgreSQL driver.
+
+```sh
+pnpm --filter backend... run build
+WRANGLER_BUILD_PLATFORM=node pnpm dlx wrangler@4.173.1 deploy \
+  --secrets-file /path/to/backend.env
+```
+
+For Workers Builds, use the repository root and `main` as the production branch.
+Use the following build command.
+
+```sh
+pnpm --filter backend... run build && pnpm --filter backend... --if-present run test
+```
+
+Set the deploy command to `bash scripts/deploy-cloudflare-backend.sh` and add
+`BACKEND_MIGRATION_DATABASE_URL` as a production build secret. The script applies
+pending PostgreSQL migrations before deploying the Worker. Keep preview builds
+off for this production setup.
+
+Check `/health` on the deployed Worker before pointing a web build at it. The
+web build reads the API URL from `NEXT_PUBLIC_API_BASE_URL`. Set `CORS_ORIGIN`
+in the Worker config to the web origins that should use this backend.
+
 ### Lint, format, typecheck
 
 ```sh
