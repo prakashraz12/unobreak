@@ -252,3 +252,24 @@ input[type='range'].volume-slider::-moz-range-thumb {
     scale: 1.026;
   }
 }
+
+/* Landing-page Christmas lights. */
+.festive-bulb {
+  transform-box: fill-box;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .festive-bulb {
+    animation: festive-twinkle 1.6s ease-in-out infinite;
+  }
+}
+@keyframes festive-twinkle {
+  0%,
+  100% {
+    opacity: 1;
+    filter: drop-shadow(0 0 5px rgba(255, 244, 200, 0.95)) brightness(1.15);
+  }
+  50% {
+    opacity: 0.45;
+    filter: none;
+  }
+}
