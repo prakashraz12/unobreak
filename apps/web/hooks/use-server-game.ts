@@ -13,6 +13,7 @@ import { usePopUpToaster } from '../components/pop-up-toaster';
 import { useLoggedInUser } from '../providers/loggedin-user';
 import { AVATARS } from '../components/avatars/presets';
 import type { BotInfo } from './use-local-game';
+import { skipHitFrom, type SkipHit } from '../lib/skip-hit';
 
 const ACK_TIMEOUT_MS = 10_000;
 
@@ -46,6 +47,8 @@ export interface ServerGamePayload {
   version: number;
   serverNow: number;
   gameEndsAt: number | null;
+  /** End of the opening deal (server ms); absent from older servers. */
+  dealEndsAt?: number | null;
   turnEndsAt: number | null;
 }
 
@@ -76,6 +79,7 @@ const useServerGame = (sessionId: number, paused = false) => {
     value: 'skip' | 'draw2' | 'wild4';
     key: number;
   } | null>(null);
+  const [skipHit, setSkipHit] = useState<SkipHit | null>(null);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
   /**
@@ -133,6 +137,8 @@ const useServerGame = (sessionId: number, paused = false) => {
 
   const announce = useCallback(
     (events: GameEvent[]) => {
+      const hit = skipHitFrom(events);
+      if (hit) setSkipHit(hit);
       for (const event of events) {
         switch (event.type) {
           case 'cardPlayed': {
@@ -330,6 +336,7 @@ const useServerGame = (sessionId: number, paused = false) => {
     const gated = (v: boolean) => v && !paused && !autoPlayed;
     return {
       view: payload.view,
+      events: payload.events,
       bots,
       totalGameTime: payload.totalGameTime,
       turnTimeLimit: payload.turnTimeLimit,
@@ -344,6 +351,8 @@ const useServerGame = (sessionId: number, paused = false) => {
           payload.gameEndsAt == null ? null : payload.gameEndsAt + clockOffset,
         turnEndsAt:
           payload.turnEndsAt == null ? null : payload.turnEndsAt + clockOffset,
+        dealEndsAt:
+          payload.dealEndsAt == null ? null : payload.dealEndsAt + clockOffset,
       },
       canDraw: gated(payload.canDraw),
       canPass: gated(payload.canPass),
@@ -368,6 +377,7 @@ const useServerGame = (sessionId: number, paused = false) => {
       chat,
       sendChat,
       cardEffect,
+      skipHit,
       play,
       draw: () => void send({ type: 'draw', playerId: humanId }),
       pass: () => void send({ type: 'pass', playerId: humanId }),
@@ -389,6 +399,7 @@ const useServerGame = (sessionId: number, paused = false) => {
     chat,
     sendChat,
     cardEffect,
+    skipHit,
     play,
     send,
     humanId,

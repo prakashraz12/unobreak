@@ -1,4 +1,5 @@
 import { Fragment, type CSSProperties, type ReactNode } from 'react';
+import SantaHat from './santa-hat';
 import { cn } from '../../lib/utils';
 
 const TIMER_PATH =
@@ -224,46 +225,6 @@ const AvatarFrame = ({
         ))
       )}
 
-      <g>
-        <circle
-          cx="162"
-          cy="52"
-          r="18"
-          fill="#fff"
-          stroke="#2a1a1a"
-          strokeWidth="4"
-        />
-        <circle cx="165" cy="56" r="9" fill="#6b3a22" />
-        <circle cx="166" cy="57" r="4.5" fill="#111" />
-        <circle cx="162" cy="52" r="2.8" fill="#fff" />
-        <path
-          d="M144 48 Q162 30 180 48"
-          fill="none"
-          stroke="#2a1a1a"
-          strokeWidth="5"
-          strokeLinecap="round"
-        />
-
-        <circle
-          cx="244"
-          cy="52"
-          r="18"
-          fill="#fff"
-          stroke="#2a1a1a"
-          strokeWidth="4"
-        />
-        <circle cx="241" cy="56" r="9" fill="#6b3a22" />
-        <circle cx="240" cy="57" r="4.5" fill="#111" />
-        <circle cx="244" cy="52" r="2.8" fill="#fff" />
-        <path
-          d="M226 48 Q244 30 262 48"
-          fill="none"
-          stroke="#2a1a1a"
-          strokeWidth="5"
-          strokeLinecap="round"
-        />
-      </g>
-
       <use
         href="#af-card"
         color="#d62828"
@@ -283,6 +244,7 @@ const AvatarFrame = ({
       />
       <use href="#af-glove" transform="translate(284 266) scale(-1 1)" />
     </svg>
+    <SantaHat />
   </div>
 );
 

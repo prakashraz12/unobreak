@@ -24,6 +24,7 @@ import {
   gameRoom,
   LOBBY_ROOM,
   matchRoom,
+  USER_ROOM_PREFIX,
   userRoom,
   type AuthedSocket,
 } from './socket-helpers.ts';
@@ -100,6 +101,7 @@ export class LobbyGateway
         userId: payload.userId,
         isOnline: true,
       });
+      this.broadcastOnlineCount();
     }
     client.emit('lobby:joined');
   }
@@ -128,6 +130,7 @@ export class LobbyGateway
       userId: user.userId,
       isOnline: false,
     });
+    this.broadcastOnlineCount();
     // A vanished client leaves every ticket it was still seated in — a
     // host's lobby dissolves, a member just frees their seat.
     for (const open of await this.matchService.findOpenByPlayer(user.sub)) {
@@ -237,8 +240,67 @@ export class LobbyGateway
         return { ok: true };
       }
     }
+    // A friends party plays free-for-all: pull in strangers already
+    // waiting in the public Solo queue to fill the free seats.
+    if (match.type === MatchType.PARTY_SOLO) {
+      let party = match;
+      const queued = await this.matchService.findSearchingTeamMatches(
+        matchId,
+        MatchType.SOLO,
+      );
+      for (const solo of queued) {
+        if (party.players.length >= SEATS) break;
+        if (this.matchService.isExpired(solo)) continue;
+        const strangers = solo.players.filter(
+          (p) => !party.players.some((q) => q.id === p.id),
+        );
+        if (
+          strangers.length === 0 ||
+          strangers.length !== solo.players.length ||
+          party.players.length + strangers.length > SEATS
+        ) {
+          continue;
+        }
+        this.clearDeadline(solo.id);
+        await this.matchService.setStatus(solo.id, MatchStatus.CANCELLED);
+        party = await this.matchService.addPlayers(party, strangers);
+      }
+      if (party.players.length >= SEATS) {
+        await this.launchMatch(party);
+        return { ok: true };
+      }
+      if (party.players.length !== match.players.length) {
+        this.server.to(matchRoom(party.id)).emit('match:updated', party);
+        for (const p of party.players) {
+          this.realtime.toUserIfOnline(p.id, 'match:updated', party);
+        }
+      }
+    }
     this.armDeadline(match.id, Date.now() + TEAM_START_DELAY_MS);
     return { ok: true };
+  }
+
+  /**
+   * Distinct players online: accounts with a live socket, plus those inside
+   * the reconnect grace window (they still count as online until it lapses).
+   */
+  private onlineCount(): number {
+    let count = this.graceTimers.size;
+    for (const room of this.server.sockets.adapter.rooms.keys()) {
+      if (room.startsWith(USER_ROOM_PREFIX)) count++;
+    }
+    return count;
+  }
+
+  private broadcastOnlineCount() {
+    this.server
+      .to(LOBBY_ROOM)
+      .emit('presence:count', { count: this.onlineCount() });
+  }
+
+  @SubscribeMessage('presence:count')
+  presenceCount(): { count: number } {
+    return { count: this.onlineCount() };
   }
 
   @SubscribeMessage('match:list')
@@ -268,7 +330,9 @@ export class LobbyGateway
     }
     // A full public table starts immediately — no waiting on the clock.
     if (
-      (match.type === MatchType.TEAM_2V2 || match.type === MatchType.SOLO) &&
+      (match.type === MatchType.TEAM_2V2 ||
+        match.type === MatchType.SOLO ||
+        match.type === MatchType.PARTY_SOLO) &&
       match.players.length >= SEATS
     ) {
       await this.launchMatch(match);
@@ -404,7 +468,8 @@ export class LobbyGateway
     // never joined simply leaves their seat to a bot.
     if (
       (match.type === MatchType.TEAM_2V2 ||
-        match.type === MatchType.PRIVATE_ROOM) &&
+        match.type === MatchType.PRIVATE_ROOM ||
+        match.type === MatchType.PARTY_SOLO) &&
       creatorIdOf(match) !== client.data.user.sub
     ) {
       throw new WsException('Only the match creator can start');

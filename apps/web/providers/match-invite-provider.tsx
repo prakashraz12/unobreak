@@ -16,7 +16,7 @@ import { usePopUpToaster } from '../components/pop-up-toaster';
 export interface MatchInvite {
   /** 0 for tournament invites (they carry tournamentId instead). */
   matchId: number;
-  type: 'TEAM_2V2' | 'PRIVATE_ROOM' | 'TOURNAMENT';
+  type: 'TEAM_2V2' | 'PARTY_SOLO' | 'PRIVATE_ROOM' | 'TOURNAMENT';
   from: { userId: number; name: string; avatarId?: number };
   tournamentId?: string;
   expiresAt: number;
@@ -92,7 +92,11 @@ export const MatchInviteProvider = ({ children }: { children: ReactNode }) => {
   useSocketEvent(
     'match:invite',
     (payload: Omit<MatchInvite, 'expiresAt' | 'ttlMs'>) => {
-      if (payload.type !== 'TEAM_2V2' && payload.type !== 'PRIVATE_ROOM') {
+      if (
+        payload.type !== 'TEAM_2V2' &&
+        payload.type !== 'PARTY_SOLO' &&
+        payload.type !== 'PRIVATE_ROOM'
+      ) {
         return;
       }
       addInvite({
@@ -149,7 +153,7 @@ export const MatchInviteProvider = ({ children }: { children: ReactNode }) => {
       }
       setJoinRequest({
         matchId: invite.matchId,
-        type: invite.type as 'TEAM_2V2' | 'PRIVATE_ROOM',
+        type: invite.type as 'TEAM_2V2' | 'PARTY_SOLO' | 'PRIVATE_ROOM',
       });
       if (pathname !== '/menu') router.push('/menu');
     },

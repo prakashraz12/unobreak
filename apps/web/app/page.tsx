@@ -61,7 +61,18 @@ const jsonLd = {
   ],
 };
 
-export default function Landing() {
+export default async function Landing({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string>>;
+}) {
+  if (
+    process.env.NODE_ENV === 'development' &&
+    (await searchParams).preview === 'draw'
+  ) {
+    const { default: Preview } = await import('./draw-preview');
+    return <Preview />;
+  }
   return (
     <div className="w-full">
       <script

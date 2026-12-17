@@ -1,0 +1,161 @@
+.flake {
+  position: absolute;
+  top: -10px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 0 5px #ffffffa8;
+  animation: snow linear infinite;
+}
+@keyframes snow {
+  0% {
+    transform: translate3d(-1vw, 0, 0);
+  }
+  40% {
+    transform: translate3d(2vw, 42dvh, 0);
+  }
+  100% {
+    transform: translate3d(-2vw, 105dvh, 0);
+  }
+}
+.lobby,
+.burst {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.flight {
+  --direction: -1;
+  --wrap: #ef193d;
+  position: absolute;
+  width: 1em;
+  height: 1em;
+  perspective: 8em;
+  font-size: clamp(28px, 4.4vw, 70px);
+}
+.flight:last-child {
+  --direction: 1;
+  --wrap: #009d78;
+}
+.lobby .flight {
+  top: 56%;
+  left: 12%;
+  animation: float 3s ease-in-out infinite alternate;
+}
+.lobby .flight:last-child {
+  left: auto;
+  right: 12%;
+  animation-delay: -2s;
+}
+.gift {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transform: rotateX(-23deg) rotateY(32deg);
+  animation: spin 13s linear infinite;
+}
+.gift span {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(
+      90deg,
+      transparent 39%,
+      #ffb101 39%,
+      #fff398 47%,
+      #ffc222 60%,
+      transparent 60%
+    ),
+    linear-gradient(
+      transparent 38%,
+      #ffb101 38%,
+      #ffe577 47%,
+      #ffbe19 60%,
+      transparent 60%
+    ),
+    linear-gradient(#fff3, transparent 26%), var(--wrap);
+  box-shadow: inset 0 0 0 1px #ffffff38;
+}
+.bow {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  transform: rotateY(-10deg);
+  transform-style: preserve-3d;
+}
+.bow::before,
+.bow::after {
+  content: '';
+  position: absolute;
+  width: 0.4em;
+  height: 0.26em;
+  bottom: 0;
+  left: -0.02em;
+  border: 0.075em solid #ffd23d;
+  border-radius: 70% 65% 60% 0;
+  transform: rotate(-20deg);
+  box-shadow: inset 0 0 0 0.02em #a85713;
+}
+.bow::after {
+  left: auto;
+  right: -0.02em;
+  transform: scaleX(-1) rotate(-20deg);
+}
+.burst .flight {
+  font-size: calc(var(--cw) * 0.48);
+  left: 50%;
+  top: 50%;
+  animation: launch 1.25s both;
+}
+.burst .gift {
+  animation-duration: 1.5s;
+}
+@keyframes spin {
+  from {
+    transform: rotateX(-23deg) rotateY(32deg);
+  }
+  to {
+    transform: rotateX(-23deg) rotateY(392deg);
+  }
+}
+@keyframes float {
+  from {
+    transform: translateY(-0.35em) rotate(-6deg);
+  }
+  to {
+    transform: translateY(0.28em) rotate(7deg);
+  }
+}
+@keyframes launch {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.2);
+  }
+  12% {
+    opacity: 1;
+  }
+  40% {
+    transform: translate(calc(-50% + var(--direction) * 3em), -4.6em)
+      rotate(20deg);
+  }
+  78% {
+    opacity: 1;
+    transform: translate(calc(-50% + var(--direction) * 4.4em), 0.5em)
+      rotate(-15deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--direction) * 4.8em), -0.2em)
+      scale(0.6);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flake,
+  .burst {
+    display: none;
+  }
+  .lobby .flight,
+  .gift {
+    animation: none;
+  }
+}

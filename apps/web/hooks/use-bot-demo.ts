@@ -13,6 +13,7 @@ import {
 } from '@repo/game-engine';
 import { AVATARS } from '../components/avatars/presets';
 import type { BotInfo } from './use-local-game';
+import { skipHitFrom, type SkipHit } from '../lib/skip-hit';
 
 const SEAT_IDS = ['demo-0', 'demo-1', 'demo-2', 'demo-3'] as const;
 const BOT_DELAY_MS = 900;
@@ -27,7 +28,7 @@ const newGame = () =>
     seed: randomSeed(),
   });
 
-const useBotDemo = (humanAvatarId = 0) => {
+const useBotDemo = (humanAvatarId = 0, dealing = false) => {
   const humanId = SEAT_IDS[0];
   const [state, setState] = useState<GameState>(newGame);
   const [unoCalled, setUnoCalled] = useState(false);
@@ -44,6 +45,7 @@ const useBotDemo = (humanAvatarId = 0) => {
     value: 'skip' | 'draw2' | 'wild4';
     key: number;
   } | null>(null);
+  const [skipHit, setSkipHit] = useState<SkipHit | null>(null);
 
   const bots = useMemo<BotInfo[]>(
     () =>
@@ -66,6 +68,8 @@ const useBotDemo = (humanAvatarId = 0) => {
         card?: { value: string };
       }[],
     ) => {
+      const hit = skipHitFrom(events);
+      if (hit) setSkipHit(hit);
       for (const event of events) {
         const value =
           event.type === 'cardPlayed' ? event.card?.value : undefined;
@@ -105,7 +109,7 @@ const useBotDemo = (humanAvatarId = 0) => {
 
   const currentPlayerId = state.players[state.currentPlayerIndex]?.id;
   useEffect(() => {
-    if (state.status !== 'playing' || !currentPlayerId) return;
+    if (dealing || state.status !== 'playing' || !currentPlayerId) return;
     const timeout = setTimeout(() => {
       const result = applyAction(
         state,
@@ -119,7 +123,7 @@ const useBotDemo = (humanAvatarId = 0) => {
       announce(result.events);
     }, BOT_DELAY_MS);
     return () => clearTimeout(timeout);
-  }, [state, currentPlayerId, announce]);
+  }, [state, currentPlayerId, announce, dealing]);
 
   useEffect(() => {
     if (state.status !== 'finished') return;
@@ -153,6 +157,7 @@ const useBotDemo = (humanAvatarId = 0) => {
     chat: null,
     sendChat: () => {},
     cardEffect,
+    skipHit,
     play: () => false,
     draw: () => apply({ type: 'draw', playerId: humanId }),
     pass: () => apply({ type: 'pass', playerId: humanId }),

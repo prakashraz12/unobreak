@@ -1,10 +1,13 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import CardBase from '../cards/card-base';
+import { ChristmasGifts } from './game-ui/christmas';
+import { useAppSettings } from '../../providers/app-provider';
+import { playSound } from '../../assets/export';
+import LobbyShuffle from './game-ui/lobby-shuffle';
 import BackButton from '@repo/ui/back-button';
 import TextButton from '@repo/ui/text-button';
-import WorldFloor from '../floors/world-floor';
+import WinterWorld from '../floors/winter-world';
 
 interface LobbyScreenProps {
   title: string;
@@ -15,10 +18,12 @@ interface LobbyScreenProps {
 
 const LobbyScreen = ({ title, subtitle, onStart }: LobbyScreenProps) => {
   const router = useRouter();
+  const { settings } = useAppSettings();
 
   return (
     <div className="relative h-dvh w-full select-none overflow-hidden">
-      <WorldFloor scenery />
+      <WinterWorld />
+      <ChristmasGifts />
 
       <div className="absolute inset-0 z-10 flex flex-col items-center">
         <BackButton
@@ -42,32 +47,20 @@ const LobbyScreen = ({ title, subtitle, onStart }: LobbyScreenProps) => {
           </h1>
         </div>
 
-        <div
-          className="my-auto [--cw:clamp(120px,17vw,180px)]"
-          style={{
-            transform: 'perspective(700px) rotateX(42deg) rotateZ(-8deg)',
-            transformStyle: 'preserve-3d',
-          }}
-        >
-          <div
-            className="relative w-(--cw) drop-shadow-[0_18px_16px_rgba(0,0,0,0.3)]"
-            style={{ height: 'calc(var(--cw) * 1.5 + 40px)' }}
-          >
-            {[5, 4, 3, 2, 1].map((i) => (
-              <div
-                key={i}
-                className="absolute left-0 top-0 aspect-2/3 w-(--cw) rounded-xl border border-[#d8d8d8] bg-white"
-                style={{ transform: `translateY(${i * 8}px)` }}
-              />
-            ))}
-            <div className="absolute left-0 top-0">
-              <CardBase color={null} value={0} faceDown className="w-(--cw)!" />
-            </div>
+        <div className="pointer-events-none relative my-auto w-full flex-1">
+          <div className="absolute left-1/2 top-1/2 w-[min(100vw,108dvh,780px)] -translate-x-1/2 -translate-y-1/2 drop-shadow-[0_16px_12px_rgba(0,0,0,0.28)]">
+            <LobbyShuffle />
           </div>
         </div>
 
         <div className="mb-[12%] flex flex-col items-center gap-3">
-          <TextButton onClick={onStart} className="min-w-56">
+          <TextButton
+            onClick={() => {
+              if (settings.sound) playSound('holidayBells', settings.volume);
+              onStart();
+            }}
+            className="min-w-56"
+          >
             Start
           </TextButton>
           {subtitle && (

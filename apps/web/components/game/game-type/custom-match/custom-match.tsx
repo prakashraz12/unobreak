@@ -10,7 +10,7 @@ import Avatar, { type AvatarConfig } from '../../../avatars/avatar';
 import UserAvatar from '../../../avatars/user-avatar';
 import AvatarFrame from '../../../avatars/avatar-frame';
 import { AVATARS } from '../../../avatars/presets';
-import WorldFloor from '../../../floors/world-floor';
+import WinterWorld from '../../../floors/winter-world';
 import BackButton from '@repo/ui/back-button';
 import { NamePill } from '../../game-ui/matchmaking-screen';
 import type { Match, User } from '../../../../services/types-schemas';
@@ -341,7 +341,7 @@ const CustomMatch = ({
 
   return (
     <div className="relative h-dvh w-full overflow-hidden">
-      <WorldFloor />
+      <WinterWorld />
       <div className="relative z-10 flex h-full flex-col items-center justify-center gap-8 px-4">
         <h1 className="font-display text-3xl font-black uppercase italic tracking-wide text-white [-webkit-text-stroke:5px_#6b2f00] [paint-order:stroke_fill] drop-shadow-[0_4px_0_rgba(107,47,0,0.9)]">
           {duel ? '1v1 Duel' : 'Custom Match'}

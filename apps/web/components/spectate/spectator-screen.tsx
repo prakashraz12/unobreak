@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { Color } from '@repo/game-engine';
 import BackButton from '@repo/ui/back-button';
-import WorldFloor from '../floors/world-floor';
+import WinterWorld from '../floors/winter-world';
+import TurnRing from '../game/game-ui/turn-ring';
 import LandscapeGuard from '../game/landscape-guard';
 import FullScreenLoader from '../full-screen-loader';
 import CardBase, { CARD_COLORS } from '../cards/card-base';
@@ -28,7 +29,10 @@ const POSITION = {
     tile: 'bottom-[4%] left-[44%]',
     fan: 'bottom-[22%] left-1/2 -translate-x-1/2',
   },
-  top: { tile: 'left-[39%] top-[2%]', fan: 'left-[50%] top-[10%]' },
+  top: {
+    tile: 'left-[39%] top-[clamp(25px,3.6vw,44px)]',
+    fan: 'left-[50%] top-[10%]',
+  },
   left: { tile: 'left-[5%] top-[38%]', fan: 'left-[20%] top-[40%]' },
   right: { tile: 'right-[5%] top-[38%]', fan: 'right-[20%] top-[40%]' },
 } as const;
@@ -61,7 +65,7 @@ const SpectatorScreen = ({ sessionId }: { sessionId: number }) => {
   if (error) {
     return (
       <div className="relative flex h-dvh w-full flex-col items-center justify-center gap-4 overflow-hidden">
-        <WorldFloor />
+        <WinterWorld />
         <p
           className={`relative z-10 text-2xl [-webkit-text-stroke:4px_#6b2f00] ${STROKE_TEXT}`}
         >
@@ -93,7 +97,7 @@ const SpectatorScreen = ({ sessionId }: { sessionId: number }) => {
   return (
     <LandscapeGuard>
       <div className="relative h-dvh w-full select-none overflow-hidden">
-        <WorldFloor scenery />
+        <WinterWorld />
         <div className="absolute inset-0 z-10">
           <BackButton
             onClick={() => router.push('/menu')}
@@ -143,19 +147,18 @@ const SpectatorScreen = ({ sessionId }: { sessionId: number }) => {
 
           <div className="absolute left-1/2 top-[48%] flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3 [--cw:clamp(60px,8vw,104px)]">
             {payload.discardTop && (
-              <div
-                className="rounded-2xl p-1.5"
-                style={{
-                  boxShadow: `0 0 0 6px ${CARD_COLORS[payload.currentColor as Color] ?? '#fff'}`,
-                }}
-              >
+              <div className="relative">
+                <TurnRing
+                  direction={payload.direction}
+                  color={CARD_COLORS[payload.currentColor as Color] ?? '#fff'}
+                />
                 <CardBase
                   {...toCardBaseProps(payload.discardTop)}
-                  className="block w-(--cw)!"
+                  className="relative block w-(--cw)!"
                 />
               </div>
             )}
-            <span className="text-xs font-black uppercase tracking-wide text-white/80 drop-shadow-[0_2px_0_rgba(0,0,0,0.5)]">
+            <span className="relative text-xs font-black uppercase tracking-wide text-white/80 drop-shadow-[0_2px_0_rgba(0,0,0,0.5)]">
               {payload.drawPileCount} in deck ·{' '}
               {payload.direction === 1 ? 'clockwise' : 'counter-clockwise'}
             </span>

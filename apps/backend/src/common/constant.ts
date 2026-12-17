@@ -18,6 +18,8 @@ export enum MatchType {
   SOLO = 'SOLO',
   TEAM_2V2 = 'TEAM_2V2',
   PRIVATE_ROOM = 'PRIVATE_ROOM',
+  /** Friends party, free-for-all: invited friends + strangers/bots, no teams. */
+  PARTY_SOLO = 'PARTY_SOLO',
 }
 
 export enum GameSessionStatus {

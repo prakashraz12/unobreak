@@ -19,7 +19,7 @@ const demoUser = {
 
 const Inner = () => {
   const [dealing, setDealing] = useState(true);
-  const game = useBotDemo(seatAvatar.id);
+  const game = useBotDemo(seatAvatar.id, dealing);
   return (
     <GameScreen
       game={game}

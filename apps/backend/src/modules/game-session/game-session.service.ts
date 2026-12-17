@@ -68,6 +68,11 @@ export interface GameStatePayload {
   serverNow: number;
   /** When the total game clock runs out (server ms); null = untimed. */
   gameEndsAt: number | null;
+  /**
+   * When the opening deal animation ends (server ms); null on legacy rows.
+   * A client that loads the table after this (a rejoin) skips the deal.
+   */
+  dealEndsAt: number | null;
   /** When the current turn is forfeited (server ms); null = no limit. */
   turnEndsAt: number | null;
 }
@@ -393,6 +398,7 @@ export class GameSessionService {
       version: this.versionOf(session.id),
       serverNow: Date.now(),
       gameEndsAt: this.gameEndsAt(session),
+      dealEndsAt: this.dealEndsAt(session),
       turnEndsAt: active ? turnEndsAt : null,
     };
   }

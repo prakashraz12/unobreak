@@ -7,7 +7,8 @@ export type AuthedSocket = Socket & { data: { user: JwtPayload } };
 export const LOBBY_ROOM = 'lobby';
 export const matchRoom = (matchId: number) => `match:${matchId}`;
 export const gameRoom = (sessionId: number) => `game:${sessionId}`;
-export const userRoom = (userId: number) => `user:${userId}`;
+export const USER_ROOM_PREFIX = 'user:';
+export const userRoom = (userId: number) => `${USER_ROOM_PREFIX}${userId}`;
 /** Spectators of a game session (friends watching). */
 export const watchRoom = (sessionId: number) => `watch:${sessionId}`;
 

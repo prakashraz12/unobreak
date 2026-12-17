@@ -20,23 +20,32 @@ const WAIT_FOR_PLAYERS_MS = 15_000;
 
 const VS_SPLASH_MS = 2_000;
 
+const SOLO_FRIENDS = 3;
+
 const Team2v2Matchmaking = ({
   you,
   onBack,
   joinMatchId,
+  type = 'TEAM_2V2',
+  onSwitchType,
 }: {
   you: AvatarConfig;
   onBack: () => void;
 
   joinMatchId?: number;
+  /** TEAM_2V2 = you + a partner vs a team; PARTY_SOLO = free-for-all. */
+  type?: 'TEAM_2V2' | 'PARTY_SOLO';
+  /** Offered only before the lobby exists — the ticket type is fixed then. */
+  onSwitchType?: (type: 'TEAM_2V2' | 'PARTY_SOLO') => void;
 }) => {
   const router = useRouter();
   const { user } = useLoggedInUser();
   const { socket } = useSocket();
   const { triggerToast } = usePopUpToaster();
   const { friends } = useFriendRequests();
+  const solo = type === 'PARTY_SOLO';
   const { matchId, opponents, leave, create } = useSoloMatch(
-    'TEAM_2V2',
+    type,
     joinMatchId,
 
     joinMatchId !== undefined,
@@ -112,9 +121,38 @@ const Team2v2Matchmaking = ({
     }
   };
 
+  const isGuest = joinMatchId !== undefined;
+  const modeToggle = onSwitchType && matchId === null && !finding && (
+    <div className="flex gap-2">
+      {(
+        [
+          ['2v2 Teams', 'TEAM_2V2'],
+          ['Solo', 'PARTY_SOLO'],
+        ] as const
+      ).map(([label, t]) => {
+        const active = type === t;
+        return (
+          <button
+            key={t}
+            type="button"
+            onClick={() => onSwitchType(t)}
+            className={`cursor-pointer rounded-xl border-2 px-5 py-1.5 text-sm font-black uppercase italic tracking-wide text-white transition-transform hover:scale-105 active:translate-y-0.5 ${
+              active
+                ? 'border-[#14540f] bg-linear-to-b from-[#7be05a] to-[#2fa52a] shadow-[0_3px_0_#14540f] [-webkit-text-stroke:2px_#14540f] [paint-order:stroke_fill]'
+                : 'border-[#6b2f00] bg-black/30 shadow-[0_3px_0_#6b2f00]'
+            }`}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   const footer = (
     <div className="flex flex-col items-center gap-3">
-      {invitedIds.size > 0 && joinMatchId === undefined && !finding && (
+      {modeToggle}
+      {invitedIds.size > 0 && !isGuest && !finding && (
         <button
           type="button"
           onClick={() => void startSearch()}
@@ -124,11 +162,19 @@ const Team2v2Matchmaking = ({
         </button>
       )}
       <p className="text-sm font-bold text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.4)]">
-        {finding
-          ? 'Finding the enemy team — bots fill empty seats.'
-          : invitedIds.size > 0
-            ? 'Hit Start to search for the enemy team.'
-            : 'Tap the + seat to invite a friend.'}
+        {isGuest && !finding
+          ? 'Waiting for the host to start the game…'
+          : solo
+            ? finding
+              ? 'Finding players — bots fill empty seats.'
+              : invitedIds.size > 0
+                ? `${opponents.length + 1}/4 players — everyone plays for themselves. Empty seats become bots.`
+                : 'Tap a + seat to invite friends — up to 4 players.'
+            : finding
+              ? 'Finding the enemy team — bots fill empty seats.'
+              : invitedIds.size > 0
+                ? 'Hit Start to search for the enemy team.'
+                : 'Tap the + seat to invite a friend.'}
       </p>
     </div>
   );
@@ -136,7 +182,7 @@ const Team2v2Matchmaking = ({
   return (
     <>
       <MatchmakingScreen
-        title="2v2 Teams"
+        title={solo ? 'Solo with Friends' : '2v2 Teams'}
         you={{ ...you, name: user.name, image: user.customProfileImage }}
         bots={AVATARS.filter((a) => a.id !== user.avatarId).slice(0, 3)}
         players={opponents}
@@ -149,7 +195,8 @@ const Team2v2Matchmaking = ({
         }}
         footer={footer}
 
-        inviteSlotIndex={partner ? undefined : 1}
+        inviteSlotIndex={solo || partner ? undefined : 1}
+        inviteAllEmpty={solo && !isGuest && !finding}
         onEmptySlotClick={() => setPickerOpen(true)}
 
         hideEmptySlots={!finding}
@@ -212,8 +259,10 @@ const Team2v2Matchmaking = ({
                     );
                     const online = f.user.activity?.isOnline ?? false;
 
-                    const slotTaken =
-                      invitedIds.size > 0 || opponents.some((p) => p.sameTeam);
+                    const slotTaken = solo
+                      ? opponents.length >= SOLO_FRIENDS
+                      : invitedIds.size > 0 ||
+                        opponents.some((p) => p.sameTeam);
                     return (
                       <div
                         key={f.friendshipId}
@@ -279,26 +328,45 @@ const Team2v2Matchmaking = ({
               animate={{ scale: 1, opacity: 1 }}
               transition={{ type: 'spring', stiffness: 260, damping: 20 }}
             >
-              <VsTeam
-                label="Your Team"
-                faces={[
-                  {
-                    ...(you as AvatarConfig & { image?: string | null }),
-                    name: user.name,
-                    image: user.customProfileImage,
-                  },
-                  partner ?? { ...AVATARS[1]!, name: 'Bot' },
-                ]}
-              />
-              <span className="font-display text-4xl font-black italic text-white [-webkit-text-stroke:2px_#6b2f00] drop-shadow-[0_4px_0_rgba(107,47,0,0.9)] sm:text-6xl">
-                VS
-              </span>
-              <VsTeam
-                label="Enemy Team"
-                faces={[0, 1].map(
-                  (i) => enemies[i] ?? { ...AVATARS[2 + i]!, name: 'Bot' },
-                )}
-              />
+              {solo ? (
+                <VsTeam
+                  label="Free for all"
+                  faces={[
+                    {
+                      ...(you as AvatarConfig & { image?: string | null }),
+                      name: user.name,
+                      image: user.customProfileImage,
+                    },
+                    ...[0, 1, 2].map(
+                      (i) =>
+                        opponents[i] ?? { ...AVATARS[1 + i]!, name: 'Bot' },
+                    ),
+                  ]}
+                />
+              ) : (
+                <>
+                  <VsTeam
+                    label="Your Team"
+                    faces={[
+                      {
+                        ...(you as AvatarConfig & { image?: string | null }),
+                        name: user.name,
+                        image: user.customProfileImage,
+                      },
+                      partner ?? { ...AVATARS[1]!, name: 'Bot' },
+                    ]}
+                  />
+                  <span className="font-display text-4xl font-black italic text-white [-webkit-text-stroke:2px_#6b2f00] drop-shadow-[0_4px_0_rgba(107,47,0,0.9)] sm:text-6xl">
+                    VS
+                  </span>
+                  <VsTeam
+                    label="Enemy Team"
+                    faces={[0, 1].map(
+                      (i) => enemies[i] ?? { ...AVATARS[2 + i]!, name: 'Bot' },
+                    )}
+                  />
+                </>
+              )}
             </motion.div>
           </motion.div>
         )}

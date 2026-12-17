@@ -1,0 +1,25 @@
+FROM node:26-alpine
+
+WORKDIR /app
+
+RUN npm install -g pnpm@11.25.0
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY apps/backend/package.json apps/backend/package.json
+COPY packages/game-engine/package.json packages/game-engine/package.json
+COPY packages/eslint-config/package.json packages/eslint-config/package.json
+COPY packages/typescript-config/package.json packages/typescript-config/package.json
+COPY packages/socket/package.json packages/socket/package.json
+COPY packages/ui/package.json packages/ui/package.json
+COPY apps/web/package.json apps/web/package.json
+
+RUN pnpm install --filter backend... --frozen-lockfile
+
+COPY apps/backend apps/backend
+COPY packages/game-engine packages/game-engine
+COPY packages/typescript-config packages/typescript-config
+
+RUN pnpm --dir packages/game-engine build
+RUN touch apps/backend/.env
+
+CMD ["sh", "-c", "pnpm --dir apps/backend migration:run && pnpm --dir apps/backend start"]
