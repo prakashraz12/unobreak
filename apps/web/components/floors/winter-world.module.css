@@ -1,0 +1,18 @@
+.lights {
+  animation: drift 12s ease-in-out infinite alternate;
+}
+@keyframes drift {
+  from {
+    transform: translateX(-7%);
+    opacity: 0.65;
+  }
+  to {
+    transform: translateX(7%) scaleY(1.25);
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lights {
+    animation: none;
+  }
+}

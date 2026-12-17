@@ -10,6 +10,7 @@ import { FriendModule } from './modules/friend/friend.module.ts';
 import { RoomModule } from './modules/room/room.module.ts';
 import { UploadModule } from './modules/upload/upload.module.ts';
 import { ProgressModule } from './modules/progress/progress.module.ts';
+import { AdminModule } from './modules/admin/admin.module.ts';
 import { HealthController } from './health.controller.ts';
 
 type DatabaseOverrides = Pick<
@@ -53,6 +54,7 @@ export class BackendModule {
         RoomModule,
         UploadModule,
         ProgressModule,
+        AdminModule,
       ],
       controllers: [HealthController],
     };

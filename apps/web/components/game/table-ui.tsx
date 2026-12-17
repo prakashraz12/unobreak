@@ -1,12 +1,14 @@
 'use client';
 
-import { type ButtonHTMLAttributes, type CSSProperties } from 'react';
+import { type ButtonHTMLAttributes } from 'react';
 import Image from 'next/image';
-import { motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import type { Card as EngineCard } from '@repo/game-engine';
 import Avatar, { type AvatarConfig } from '../avatars/avatar';
 import AvatarFrame from '../avatars/avatar-frame';
 import CardBase from '../cards/card-base';
+import { EmojiReaction, reactions } from './game-ui/emoji-reaction';
+import DrawHandHint from './game-ui/draw-hand-hint';
 import { toCardBaseProps } from '../../lib/engine-card';
 import unoButton from '../../assets/menu/uno-button.png';
 
@@ -50,6 +52,10 @@ interface PlayerTileProps {
 
   timer?: { fraction: number; seconds: number } | null;
   className?: string;
+  /** Lets table effects (the Skip tomato) find this seat on screen. */
+  playerId?: string;
+  message?: { text: string; key: number };
+  bubbleBeside?: boolean;
 }
 
 export const PlayerTile = ({
@@ -60,8 +66,14 @@ export const PlayerTile = ({
   isYou = false,
   timer = null,
   className,
+  playerId,
+  message,
+  bubbleBeside = false,
 }: PlayerTileProps) => (
-  <div className={`flex flex-col items-center ${className ?? ''}`}>
+  <div
+    data-player-id={playerId}
+    className={`flex flex-col items-center ${className ?? ''}`}
+  >
     <div
       className="relative"
       aria-label={timer ? `${timer.seconds} seconds left` : undefined}
@@ -87,6 +99,15 @@ export const PlayerTile = ({
           />
         )}
       </AvatarFrame>
+      <AnimatePresence>
+        {message && (
+          <ChatBubble
+            key={message.key}
+            text={message.text}
+            beside={bubbleBeside}
+          />
+        )}
+      </AnimatePresence>
     </div>
     <div
       className={`mt-[calc(clamp(48px,7vw,84px)*0.28)] flex max-w-[clamp(96px,12vw,150px)] items-center gap-1 rounded-xl border-2 py-0.5 pl-0.5 pr-3 shadow-[0_3px_5px_rgba(0,0,0,0.3)] ${
@@ -184,14 +205,15 @@ export const TopFan = ({
   return (
     <div className="flex [--cw:clamp(44px,6.4vw,88px)]">
       {Array.from({ length: shown }, (_, i) => {
-        const rotZ = (i - (shown - 1) / 2) * 3;
+        const offset = i - (shown - 1) / 2;
+        const rotZ = -offset * 2;
         return (
           <div
             key={i}
             {...dealSlotAttrs(i, rotZ, 0, 1)}
             style={{
               marginLeft: i === 0 ? 0 : 'calc(var(--cw) * -0.62)',
-              transform: `rotate(${rotZ}deg)`,
+              transform: `translateY(${-offset * offset * 0.45}%) rotate(${rotZ}deg)`,
               visibility: i >= hiddenFrom ? 'hidden' : undefined,
             }}
           >
@@ -267,18 +289,23 @@ export const SideFan = ({
     <div className="relative [--cw:clamp(44px,6.4vw,88px)]">
       {Array.from({ length: shown }, (_, i) => {
         const t = i / (MAX_FAN_CARDS - 1);
-        const scale = 0.72 + 0.28 * t;
+        // The far cards are seen nearly edge-on. Open the angle toward
+        // the viewer and widen the spacing along the curve.
+        const scale = 0.82 + 0.23 * t;
+        const rotZ = dir * (3 + 9 * t);
+        const rotY = -dir * (61 - 35 * t);
+        const rotX = -36;
+        const distance = 0.72 * t + 0.91 * t * t;
         return (
           <div
             key={i}
-            {...dealSlotAttrs(i, dir * 14, dir * 38, scale)}
+            {...dealSlotAttrs(i, rotZ, rotY, scale)}
+            data-rot-x={rotX}
             className="absolute"
             style={{
-              [side === 'left' ? 'right' : 'left']:
-                `calc(var(--cw) * ${0.07 * i + 0.027 * i * i})`,
-              top: `calc(var(--cw) * ${0.3 * i})`,
-              transformOrigin: 'top center',
-              transform: `perspective(520px) rotateZ(${dir * 14}deg) rotateY(${dir * 38}deg) scale(${scale})`,
+              [side]: `calc(var(--cw) * ${-0.14 - distance})`,
+              top: `calc(var(--cw) * ${0.01 + 1.48 * t})`,
+              transform: `scale(${scale}) perspective(520px) rotateZ(${rotZ}deg) rotateX(${rotX}deg) rotateY(${rotY}deg)`,
               visibility: i >= hiddenFrom ? 'hidden' : undefined,
             }}
           >
@@ -299,6 +326,10 @@ export const SideFan = ({
   );
 };
 
+/** How thick the draw pile looks, in card widths, and how many edges build it. */
+const DECK_DEPTH = 0.4;
+const DECK_LAYERS = 24;
+
 export const DrawDeck = ({
   count,
   canDraw,
@@ -307,55 +338,82 @@ export const DrawDeck = ({
   count: number;
   canDraw: boolean;
   onDraw: () => void;
-}) => (
-  <div className="relative flex flex-col items-center [--cw:clamp(44px,6vw,80px)]">
-    {canDraw && (
-      <svg
-        viewBox="0 0 40 48"
-        className="absolute top-[calc(-0.75*var(--cw))] z-10 w-[calc(var(--cw)*0.55)] animate-bounce drop-shadow-[0_3px_2px_rgba(0,0,0,0.35)]"
-        aria-hidden="true"
-      >
-        <path
-          d="M10,2 L30,2 L30,24 L38,24 L20,46 L2,24 L10,24 Z"
-          fill="#ffd61f"
-          stroke="#c47a00"
-          strokeWidth={3}
-          strokeLinejoin="round"
-        />
-        <path d="M13,5 L19,5 L19,24 L13,24 Z" fill="#fff6a8" opacity={0.8} />
-      </svg>
-    )}
-    {canDraw && (
-      <div
-        aria-hidden="true"
-        className="absolute inset-x-[-30%] bottom-[-15%] top-[-10%] animate-pulse rounded-[50%]"
-        style={{
-          background:
-            'radial-gradient(50% 50% at 50% 55%, rgba(255,214,31,0.85) 0%, rgba(255,180,20,0.45) 45%, transparent 70%)',
-          filter: 'blur(6px)',
-        }}
-      />
-    )}
-    <button
-      type="button"
-      onClick={onDraw}
-      disabled={!canDraw}
-      aria-label={`Draw card, ${count} left`}
-      className="relative h-[calc(var(--cw)*1.5)] w-(--cw) cursor-pointer transition-transform enabled:hover:scale-105 disabled:cursor-default"
-      style={{ transform: 'perspective(400px) rotateX(38deg) rotateZ(-18deg)' }}
-    >
-      {[3, 2, 1, 0].map((layer) => (
-        <div
-          key={layer}
-          className="absolute inset-0"
-          style={{ transform: `translate(${layer * 1.5}px, ${layer * 3}px)` }}
+}) => {
+  const reducedMotion = useReducedMotion();
+  return (
+    <div className="relative flex flex-col items-center [--cw:clamp(50px,7vw,92px)]">
+      {canDraw && !reducedMotion && <DrawHandHint />}
+      {canDraw && reducedMotion && (
+        <svg
+          viewBox="0 0 40 48"
+          className="absolute top-[calc(-0.75*var(--cw))] z-10 w-[calc(var(--cw)*0.55)] animate-bounce drop-shadow-[0_3px_2px_rgba(0,0,0,0.35)]"
+          aria-hidden="true"
         >
-          <CardBase color={null} value={0} faceDown className="w-(--cw)!" />
-        </div>
-      ))}
-    </button>
-  </div>
-);
+          <path
+            d="M10,2 L30,2 L30,24 L38,24 L20,46 L2,24 L10,24 Z"
+            fill="#ffd61f"
+            stroke="#c47a00"
+            strokeWidth={3}
+            strokeLinejoin="round"
+          />
+          <path d="M13,5 L19,5 L19,24 L13,24 Z" fill="#fff6a8" opacity={0.8} />
+        </svg>
+      )}
+      {canDraw && (
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-[-30%] bottom-[-15%] top-[-10%] animate-pulse rounded-[50%]"
+          style={{
+            background:
+              'radial-gradient(50% 50% at 50% 55%, rgba(255,214,31,0.85) 0%, rgba(255,180,20,0.45) 45%, transparent 70%)',
+            filter: 'blur(6px)',
+          }}
+        />
+      )}
+      <button
+        type="button"
+        onClick={onDraw}
+        disabled={!canDraw}
+        aria-label={`Draw card, ${count} left`}
+        className="relative h-[calc(var(--cw)*1.5)] w-(--cw) cursor-pointer transition-transform enabled:hover:scale-105 disabled:cursor-default"
+        style={{
+          transform: 'perspective(600px) rotateX(42deg) rotateZ(-18deg)',
+          transformStyle: 'preserve-3d',
+        }}
+      >
+        {/* Contact shadow on the table, under the bottom card. */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 rounded-[calc(var(--cw)*0.1)] bg-black/45 blur-[6px]"
+          style={{
+            transform: `translateZ(calc(var(--cw) * ${-DECK_DEPTH - 0.02}))`,
+          }}
+        />
+        {/* The stack's body: thin white card edges packed into one block. */}
+        {Array.from({ length: DECK_LAYERS }, (_, i) => DECK_LAYERS - i).map(
+          (layer) => (
+            <div
+              key={layer}
+              aria-hidden="true"
+              className="absolute inset-0 rounded-[calc(var(--cw)*0.1)] border border-[#c3ccd6]"
+              style={{
+                background: layer === DECK_LAYERS ? '#b9c2cc' : '#fdfdfd',
+                transform: `translateZ(calc(var(--cw) * ${(-DECK_DEPTH * layer) / DECK_LAYERS}))`,
+              }}
+            />
+          ),
+        )}
+        <CardBase
+          color={null}
+          value={0}
+          faceDown
+          flat
+          className="absolute inset-0 w-(--cw)!"
+        />
+      </button>
+    </div>
+  );
+};
 
 export const TurnPointer = ({
   angle,
@@ -459,28 +517,50 @@ export const SpeakerButton = ({
   </button>
 );
 
-export const ChatBubble = ({
-  text,
-  className,
-  style,
-}: {
-  text: string;
-  className?: string;
-  style?: CSSProperties;
-}) => (
-  <div
-    className={`relative flex items-center gap-3 rounded-2xl border-2 border-[#2b7fd0] bg-linear-to-b from-white to-[#dff1ff] py-1.5 pl-5 pr-1.5 shadow-[0_4px_8px_rgba(0,0,0,0.3)] ${className ?? ''}`}
-    style={style}
-  >
-    <span className="text-lg font-black text-[#1769d6]">{text}</span>
-    <span className="flex size-8 items-center justify-center rounded-xl bg-linear-to-b from-[#7be05a] to-[#2fa52a] shadow-inner">
-      <svg viewBox="0 0 24 24" className="size-4" aria-hidden="true">
-        <path d="M3,11 L21,3 L14,21 L11,13 Z" fill="#fff" />
-      </svg>
-    </span>
-    <span className="absolute -bottom-2 left-6 size-3.5 rotate-45 border-b-2 border-r-2 border-[#2b7fd0] bg-[#dff1ff]" />
-  </div>
-);
+// The top seat has no headroom, so its tail points sideways at the avatar.
+const ChatBubble = ({ text, beside }: { text: string; beside: boolean }) => {
+  const reduced = useReducedMotion();
+  const reaction = reactions.find((item) => item.text === text);
+  return (
+    <div
+      className={`pointer-events-none absolute z-30 w-max ${
+        beside
+          ? 'left-full top-1/2 ml-[calc(12%+10px)] -translate-y-1/2'
+          : 'bottom-full left-1/2 mb-[calc(49%+10px)] -translate-x-1/2'
+      }`}
+    >
+      <motion.div
+        initial={reduced ? false : { scale: 0.75, opacity: 0 }}
+        animate={{ scale: 1, opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: reduced ? 0 : 0.16 }}
+        className={`relative flex items-center justify-center rounded-2xl border-2 border-[#2b7fd0] bg-linear-to-b from-white to-[#dff1ff] shadow-[0_4px_8px_rgba(0,0,0,0.25)] ${beside ? 'origin-left' : 'origin-bottom'}`}
+      >
+        <span
+          aria-hidden="true"
+          className={`absolute size-3.5 rotate-45 border-[#2b7fd0] ${
+            beside
+              ? '-left-2 top-1/2 -translate-y-1/2 border-b-2 border-l-2 bg-[#eff8ff]'
+              : '-bottom-2 left-1/2 -translate-x-1/2 border-b-2 border-r-2 bg-[#dff1ff]'
+          }`}
+        />
+        {reaction ? (
+          <div
+            role="img"
+            aria-label={reaction.label}
+            className="size-[clamp(48px,6vw,72px)]"
+          >
+            <EmojiReaction reaction={reaction} />
+          </div>
+        ) : (
+          <span className="relative max-w-[min(10rem,20vw)] break-words px-3 py-2 text-center text-sm font-black text-[#1769d6] sm:text-base">
+            {text}
+          </span>
+        )}
+      </motion.div>
+    </div>
+  );
+};
 
 export const ChatButton = ({
   onClick,

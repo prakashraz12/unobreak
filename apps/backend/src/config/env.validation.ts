@@ -32,6 +32,9 @@ export const envSchema = z.object({
   CLOUDINARY_API_KEY: z.string().optional(),
   CLOUDINARY_API_SECRET: z.string().optional(),
 
+  /** Shared secret for the backoffice API. Unset = admin API disabled. */
+  ADMIN_API_KEY: z.string().min(24).optional(),
+
   OBSERVE_APP_KEY: z.string().optional(),
   OBSERVE_APP_SECRET: z.string().optional(),
 });

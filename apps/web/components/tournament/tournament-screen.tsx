@@ -6,7 +6,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import type { HouseRules } from '@repo/game-engine';
 import BackButton from '@repo/ui/back-button';
 import { useLoggedInUser } from '../../providers/loggedin-user';
-import WorldFloor from '../floors/world-floor';
+import WinterWorld from '../floors/winter-world';
 import UserAvatar from '../avatars/user-avatar';
 import Avatar from '../avatars/avatar';
 import AvatarFrame from '../avatars/avatar-frame';
@@ -191,7 +191,7 @@ const Shell = ({
 }) => (
   <LandscapeGuard>
     <div className="relative h-dvh w-full overflow-hidden">
-      <WorldFloor />
+      <WinterWorld />
       <div className="relative z-10 flex h-full flex-col items-center justify-center gap-6 overflow-y-auto px-4 py-6">
         {children}
         <BackButton onClick={onBack} className="absolute left-[3%] top-[3%]" />

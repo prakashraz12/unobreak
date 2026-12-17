@@ -6,7 +6,7 @@ import Avatar, { type AvatarConfig } from '../../avatars/avatar';
 import AvatarFrame from '../../avatars/avatar-frame';
 import BackButton from '@repo/ui/back-button';
 import CardBase from '../../cards/card-base';
-import WorldFloor from '../../floors/world-floor';
+import WinterWorld from '../../floors/winter-world';
 import { AVATARS } from '../../avatars/presets';
 import { useNavigationLock } from '../../../providers/navigation-guard';
 
@@ -185,6 +185,8 @@ interface MatchmakingScreenProps {
   footer?: ReactNode;
 
   inviteSlotIndex?: number;
+  /** Every empty seat is an invite seat (free-for-all friend lobbies). */
+  inviteAllEmpty?: boolean;
   onEmptySlotClick?: () => void;
 
   hideEmptySlots?: boolean;
@@ -207,6 +209,7 @@ const MatchmakingScreen = ({
   onBack,
   footer,
   inviteSlotIndex,
+  inviteAllEmpty = false,
   onEmptySlotClick,
   hideEmptySlots = false,
   centered = false,
@@ -285,7 +288,10 @@ const MatchmakingScreen = ({
     const player = players?.[i];
     const settled = online ? player !== undefined || timedOut : found > i;
     const isInviteSlot =
-      online && !settled && onEmptySlotClick && i === inviteSlotIndex;
+      online &&
+      !settled &&
+      onEmptySlotClick &&
+      (inviteAllEmpty || i === inviteSlotIndex);
     if (online && hideEmptySlots && !settled && !isInviteSlot) {
       return null;
     }
@@ -309,7 +315,7 @@ const MatchmakingScreen = ({
 
   return (
     <div className="relative h-dvh w-full select-none overflow-hidden">
-      <WorldFloor />
+      <WinterWorld />
 
       <div className="absolute inset-0 z-10">
         <div className="absolute left-[3%] top-[3%] flex items-center gap-3">

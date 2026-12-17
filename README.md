@@ -29,18 +29,38 @@ pnpm install
 
 ### Develop
 
-Run all apps:
+Start the web app:
 
 ```sh
 pnpm dev
 ```
 
-Run a single app:
+Start the backend separately with `pnpm --dir apps/backend start:dev`, or use
+Docker as described below. The backend needs PostgreSQL and a populated
+`apps/backend/.env` file.
+
+To filter the web task:
 
 ```sh
 pnpm dev --filter=web
-pnpm dev --filter=backend
 ```
+
+### Local backend with Docker
+
+Create `apps/backend/.env` from `apps/backend/.env.example` and set
+`JWT_SECRET` to a random string of at least 32 characters. Then run:
+
+```sh
+docker compose -f compose.local.yaml up -d --build
+```
+
+This starts PostgreSQL on `localhost:5434` and the API on `localhost:3001`.
+The backend applies migrations on startup. Set
+`NEXT_PUBLIC_API_BASE_URL=http://localhost:3001` in `apps/web/.env.local`,
+then run `pnpm dev` for the web app at `http://localhost:3000`.
+
+After backend code changes, rerun `docker compose -f compose.local.yaml up -d --build`.
+Stop the containers with `docker compose -f compose.local.yaml down`.
 
 ### Build
 

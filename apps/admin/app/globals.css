@@ -1,0 +1,46 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-mono-face), ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #ffffff;
+  --color-subtle: #f9f9f9;
+  --color-muted: #f3f3f3;
+  --color-line: #ececec;
+  --color-ink: #0a0a0a;
+  --color-ink-2: #525252;
+  --color-ink-3: #8a8a8a;
+}
+
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-feature-settings: 'cv11', 'ss01';
+}
+
+::selection {
+  background: #0a0a0a;
+  color: #fff;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: -400px 0;
+  }
+  to {
+    background-position: 400px 0;
+  }
+}
+
+.skeleton {
+  background: linear-gradient(90deg, #f3f3f3 0px, #fafafa 160px, #f3f3f3 320px);
+  background-size: 800px 100%;
+  animation: shimmer 1.4s linear infinite;
+  border-radius: 6px;
+}

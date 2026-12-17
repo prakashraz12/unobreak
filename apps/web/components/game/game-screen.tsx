@@ -1,12 +1,19 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   isWildCard,
   type Card as EngineCard,
   type Color,
+  type GameEvent,
   type PlayerView,
   type UnoRules,
 } from '@repo/game-engine';
@@ -21,21 +28,32 @@ import { AVATARS } from '../avatars/presets';
 import SettingsButton from '@repo/ui/settings-button';
 import TextButton from '@repo/ui/text-button';
 import CardBase, { CARD_COLORS } from '../cards/card-base';
-import WorldFloor from '../floors/world-floor';
+import WinterWorld from '../floors/winter-world';
+import { EmojiReaction, reactions } from './game-ui/emoji-reaction';
+import TurnRing from './game-ui/turn-ring';
 import ColorPicker from './game-ui/color-picker';
 import SwapPicker from './game-ui/swap-picker';
 import { KitButton, Tag } from '../ui/game-kit';
+import { ChristmasGifts } from './game-ui/christmas';
+import LastCardImpact from './game-ui/last-card-impact';
 import DiscardStack, {
   scatterFor,
   type ThrowOrigin,
 } from './game-ui/discard-stack';
 import DrawFlights, { type Seat } from './draw-flights';
-import { loopSound, playSound, type SoundName } from '../../assets/export';
+import {
+  loopSound,
+  playSound,
+  playTick,
+  type SoundName,
+} from '../../assets/export';
 import LandscapeGuard from './landscape-guard';
+import UnoBurst from './uno-burst';
+import TomatoThrow from './tomato-throw';
+import type { SkipHit } from '../../lib/skip-hit';
 import GameOverModal from './game-over-modal';
 import {
   CallUnoButton,
-  ChatBubble,
   ChatButton,
   DrawDeck,
   GameTimer,
@@ -68,10 +86,6 @@ const EFFECT_SOUNDS = {
   wild4: 'drawFour',
 } as const;
 const CHAT_DURATION_MS = 2500;
-
-/** One-tap emoji reactions, sent over the same channel as quick chat. */
-const EMOJI_REACTIONS = ['👍', '😂', '😮', '😡', '🔥', '🎉'];
-const isEmoji = (text: string) => EMOJI_REACTIONS.includes(text);
 
 const RULE_TAGS: [keyof UnoRules, string][] = [
   ['allowStacking', 'Stacking'],
@@ -107,6 +121,7 @@ const cardLabel = (card: EngineCard): string => {
 
 export interface GameDriver {
   view: PlayerView;
+  events?: readonly GameEvent[];
   bots: BotInfo[];
   totalGameTime: number | null;
   turnTimeLimit: number | null;
@@ -121,6 +136,8 @@ export interface GameDriver {
   chat: { playerId: string; text: string; key: number } | null;
   sendChat: (text: string) => void;
   cardEffect: { value: 'skip' | 'draw2' | 'wild4'; key: number } | null;
+  /** A Skip landed: throws a tomato from the player to whoever it skipped. */
+  skipHit?: SkipHit | null;
   play: (cardId: string, chosenColor?: Color, swapWith?: string) => unknown;
   draw: () => unknown;
   pass: () => unknown;
@@ -136,7 +153,12 @@ export interface GameDriver {
    * the countdowns follow the server, and the server — not this client —
    * ends the game when the total clock runs out.
    */
-  clock?: { gameEndsAt: number | null; turnEndsAt: number | null };
+  clock?: {
+    gameEndsAt: number | null;
+    turnEndsAt: number | null;
+    /** When the opening deal ends; a table loaded after it skips the deal. */
+    dealEndsAt?: number | null;
+  };
 
   /** Catch-UNO (online): catch someone, or call your own UNO late. */
   canCatch?: boolean;
@@ -266,7 +288,7 @@ const GameScreen = ({
     if (!chatMessage) return;
     const id = setTimeout(() => setChatMessage(null), CHAT_DURATION_MS);
     return () => clearTimeout(id);
-  }, [chatMessage]);
+  }, [chatMessage, chatMessageKey]);
 
   const [gameCount, setGameCount] = useState(0);
   // A finished game that starts playing again is a fresh deal (rematch or
@@ -285,8 +307,17 @@ const GameScreen = ({
 
   const [inAirPerSeat, setInAirPerSeat] = useState([0, 0, 0, 0]);
   const expectedDealtRef = useRef(28);
-  useEffect(() => {
-    if (reducedMotion) {
+  // Rejoining a game whose opening deal already finished (reconnect,
+  // reload): show the table as it stands instead of dealing it again.
+  // Captured once, at mount — a rematch later still deals.
+  const [joinedMidGame] = useState(() => {
+    const dealEndsAt = game.clock?.dealEndsAt;
+    return dealEndsAt != null && Date.now() >= dealEndsAt;
+  });
+  // Layout effect: decide before the first paint, so a rejoin never
+  // flashes an empty table.
+  useLayoutEffect(() => {
+    if (reducedMotion || (joinedMidGame && gameCount === 0)) {
       setDealing(false);
       return;
     }
@@ -296,19 +327,30 @@ const GameScreen = ({
     setInAirPerSeat([0, 0, 0, 0]);
     const id = setTimeout(() => setDealing(false), DEAL_FAILSAFE_MS);
     return () => clearTimeout(id);
-  }, [gameCount, reducedMotion]);
+  }, [gameCount, reducedMotion, joinedMidGame]);
 
+  const [launchedGame, setLaunchedGame] = useState<number | null>(null);
   useEffect(() => {
-    if (!dealing || muted) return;
-    return loopSound('deal');
-  }, [dealing, muted]);
+    if (!dealing || reducedMotion || muted || launchedGame !== gameCount)
+      return;
+    return loopSound('deal', settings.volume);
+  }, [dealing, reducedMotion, muted, launchedGame, gameCount, settings.volume]);
 
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  // Every UNO call — yours or an opponent's — fires the center burst,
+  // which plays the UNO sound in sync with the animation, and pops an
+  // "UNO!" chat bubble over the caller's seat so everyone sees who it was.
+  const [unoBurstKey, setUnoBurstKey] = useState(0);
+  const fireUnoBurst = (playerId: string) => {
+    setUnoBurstKey((k) => k + 1);
+    showBubble(playerId, 'UNO!');
+  };
   const unoCallKey = unoCall?.key;
+  const unoCallPlayer = unoCall?.playerId;
   useEffect(() => {
-    if (unoCallKey !== undefined && !mutedRef.current) playSound('uno');
-  }, [unoCallKey]);
+    if (unoCallKey !== undefined && unoCallPlayer) fireUnoBurst(unoCallPlayer);
+  }, [unoCallKey, unoCallPlayer]);
 
   const colorPickKey = colorPick?.key;
   const colorPickColor = colorPick?.color;
@@ -330,12 +372,14 @@ const GameScreen = ({
     return () => timers.forEach((id) => clearTimeout(id));
   }, []);
 
-  useEffect(() => {
-    if (!chat) return;
-    const { playerId, text, key } = chat;
+  /** Pops a chat bubble over a player's seat (yours or an opponent's). */
+  const showBubble = (playerId: string, text: string, key = Date.now()) => {
+    if (playerId === humanId) {
+      setChatMessage(text);
+      setChatMessageKey((k) => k + 1);
+      return;
+    }
     setOpponentChat((c) => ({ ...c, [playerId]: { text, key } }));
-    const sound = CHAT_SOUNDS[text];
-    if (sound && !mutedRef.current) playSound(sound);
     clearTimeout(chatTimers.current.get(playerId));
     chatTimers.current.set(
       playerId,
@@ -348,6 +392,13 @@ const GameScreen = ({
         });
       }, CHAT_DURATION_MS),
     );
+  };
+
+  useEffect(() => {
+    if (!chat) return;
+    showBubble(chat.playerId, chat.text, chat.key);
+    const sound = CHAT_SOUNDS[chat.text];
+    if (sound && !mutedRef.current) playSound(sound);
   }, [chat]);
 
   const dealtTotal = dealtPerSeat.reduce((a, b) => a + b, 0);
@@ -405,6 +456,20 @@ const GameScreen = ({
     gameCount,
     dealing,
   ]);
+
+  // Clock tick on each of the last 5 seconds of *your* turn.
+  const myTurnSeconds =
+    turnTimeLimit !== null &&
+    !gameOver &&
+    !dealing &&
+    view.currentPlayerId === humanId
+      ? Math.ceil(turnLeftMs / 1000)
+      : null;
+  useEffect(() => {
+    if (myTurnSeconds === null || myTurnSeconds < 1 || myTurnSeconds > 5)
+      return;
+    if (!mutedRef.current) playTick(settings.volume, myTurnSeconds === 1);
+  }, [myTurnSeconds]);
 
   const timerFor = (playerId: string) =>
     turnTimeLimit !== null && !gameOver && view.currentPlayerId === playerId
@@ -475,6 +540,38 @@ const GameScreen = ({
   }, [mustDraw, gameOver, dealing]);
 
   const topCardId = view.discardPile[view.discardPile.length - 1]?.id;
+  // A timeout or a reconnect to a finished match has no new card to slam.
+  const lastPlayingCard = useRef(topCardId);
+  const [impact, setImpact] = useState<'idle' | 'landed' | 'done'>('idle');
+  const volumeRef = useRef(settings.volume);
+  volumeRef.current = settings.volume;
+  const onSlam = useCallback(() => {
+    if (!mutedRef.current) playSound('holidayBells', volumeRef.current);
+    setImpact((phase) => (phase === 'idle' ? 'landed' : phase));
+  }, []);
+  const winningThrow = Boolean(
+    !reducedMotion &&
+    !dealing &&
+    view.status === 'finished' &&
+    view.winnerId &&
+    topCardId &&
+    lastPlayingCard.current !== topCardId,
+  );
+  useEffect(() => {
+    if (view.status === 'playing') {
+      lastPlayingCard.current = topCardId;
+      setImpact('idle');
+    }
+    if (!winningThrow || impact === 'done') return;
+    // Allow the cracks to spread after contact. Don't block the results
+    // indefinitely if the browser suspends the animation.
+    const id = setTimeout(
+      () => setImpact('done'),
+      impact === 'landed' ? 1450 : 5000,
+    );
+    return () => clearTimeout(id);
+  }, [view.status, topCardId, winningThrow, impact]);
+
   const pileCentre = topCardId ? scatterFor(topCardId) : { dx: 0, dy: 0 };
 
   const nameOf = (playerId: string | null | undefined) =>
@@ -523,16 +620,23 @@ const GameScreen = ({
     }
   };
 
-  const throwCard = (card: EngineCard, el: HTMLElement | null) => {
+  const handButtons = useRef(new Map<string, HTMLButtonElement>());
+  const recordOrigin = (id: string) => {
+    const el = handButtons.current.get(id);
     const pileEl = pileRef.current;
     if (el && pileEl) {
       const p = pileEl.getBoundingClientRect();
       const c = el.getBoundingClientRect();
-      originOverrideRef.current.set(card.id, {
+      originOverrideRef.current.set(id, {
         x: c.left + c.width / 2 - (p.left + p.width / 2),
         y: c.top + c.height / 2 - (p.top + p.height / 2),
+        width: c.width,
       });
     }
+  };
+
+  const throwCard = (card: EngineCard) => {
+    recordOrigin(card.id);
     handleCardClick(card);
   };
 
@@ -544,26 +648,6 @@ const GameScreen = ({
     image: seat.bot.image,
     active: view.currentPlayerId === seat.bot.id && !gameOver,
   });
-
-  const opponentBubble = (playerId: string, className: string) => {
-    const entry = opponentChat[playerId];
-    if (!entry) return null;
-    return (
-      <motion.div
-        key={entry.key}
-        initial={reducedMotion ? false : { scale: 0.6, opacity: 0, y: 10 }}
-        animate={{ scale: 1, opacity: 1, y: 0 }}
-        exit={{ opacity: 0 }}
-        className={className}
-      >
-        {isEmoji(entry.text) ? (
-          <EmojiPop text={entry.text} />
-        ) : (
-          <ChatBubble text={entry.text} className="whitespace-nowrap" />
-        )}
-      </motion.div>
-    );
-  };
 
   const handSize = view.hand.length;
 
@@ -594,8 +678,38 @@ const GameScreen = ({
   const originsRef = useRef(new Map<string, ThrowOrigin>());
   const originOverrideRef = useRef(new Map<string, ThrowOrigin>());
 
-  const thrownRef = useRef(new Set<string>());
   const pileRef = useRef<HTMLDivElement>(null);
+  // The winner's last slot disappears before the discard animation mounts.
+  const lastSlots = useRef(new Map<string, ThrowOrigin>());
+  useLayoutEffect(() => {
+    const pile = pileRef.current;
+    const table = pile?.closest('[data-game-table]');
+    if (!table || !pile || dealing || view.status !== 'playing') return;
+    const measure = () => {
+      lastSlots.current.clear();
+      const centre = pile.getBoundingClientRect();
+      for (const seat of table.querySelectorAll<HTMLElement>(
+        '[data-deal-seat]',
+      )) {
+        const slots = seat.querySelectorAll<HTMLElement>('[data-deal-slot]');
+        const slot = slots[0];
+        if (!slot || slots.length !== 1) continue;
+        const rect = slot.getBoundingClientRect();
+        lastSlots.current.set(seat.dataset.dealSeat!, {
+          x: rect.left + rect.width / 2 - centre.left,
+          y: rect.top + rect.height / 2 - centre.top,
+          width: slot.offsetWidth * Number(slot.dataset.scale ?? 1),
+          rotation: Number(slot.dataset.rotZ ?? 0),
+          pitch: Number(slot.dataset.rotX ?? 0),
+          yaw: Number(slot.dataset.rotY ?? 0),
+        });
+      }
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [view, dealing]);
+
   const dealGameRef = useRef(-1);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const snapshotRef = useRef<{
@@ -610,43 +724,62 @@ const GameScreen = ({
     const appended = prev !== null && pile.length > prev.pile;
     if (prev !== null && pile.length < prev.pile) {
       originsRef.current.clear();
-      thrownRef.current.clear();
+      originOverrideRef.current.clear();
     }
     const vw = typeof window === 'undefined' ? 1280 : window.innerWidth;
     const vh = typeof window === 'undefined' ? 800 : window.innerHeight;
     for (let i = appended ? prev.pile : 0; i < pile.length; i++) {
       const card = pile[i]!;
+      if (originsRef.current.has(card.id)) continue;
       const override = originOverrideRef.current.get(card.id);
       if (override !== undefined) {
-        originOverrideRef.current.delete(card.id);
         originsRef.current.set(card.id, override);
-        thrownRef.current.add(card.id);
         continue;
       }
-      let seat: { x: number; y: number } = SEAT_OFFSETS.deck;
+      let seat: keyof typeof SEAT_OFFSETS = 'deck';
       if (appended) {
         if (prev.hand.has(card.id)) {
-          seat = SEAT_OFFSETS.you;
-          thrownRef.current.add(card.id);
+          seat = 'you';
         } else {
-          const idx = seatOrder.findIndex(
-            (o) => o.cardCount < (prev.counts.get(o.id) ?? o.cardCount),
+          const played = game.events?.find(
+            (event) => event.type === 'cardPlayed' && event.card.id === card.id,
           );
-          if (idx === 0) seat = SEAT_OFFSETS.left;
-          else if (idx === 1) seat = SEAT_OFFSETS.top;
-          else if (idx === 2) seat = SEAT_OFFSETS.right;
+          const idx = seatOrder.findIndex((o) =>
+            played?.type === 'cardPlayed'
+              ? o.id === played.playerId
+              : o.cardCount < (prev.counts.get(o.id) ?? o.cardCount),
+          );
+          const position = slotFor.indexOf(idx);
+          if (position === 0) seat = 'left';
+          if (position === 1) seat = 'top';
+          if (position === 2) seat = 'right';
         }
       }
-      originsRef.current.set(card.id, { x: seat.x * vw, y: seat.y * vh });
+      const lastSlot =
+        winningThrow && card.id === topCardId && lastSlots.current.get(seat);
+      if (lastSlot) {
+        originsRef.current.set(card.id, lastSlot);
+        continue;
+      }
+      const offset = SEAT_OFFSETS[seat];
+      originsRef.current.set(card.id, {
+        seat,
+        x: offset.x * vw,
+        y: offset.y * vh,
+      });
     }
 
     if (prev === null || dealGameRef.current !== gameCount) {
       expectedDealtRef.current =
-        view.hand.length + view.opponents.reduce((s, o) => s + o.cardCount, 0);
+        view.hand.length + seatOrder.reduce((s, o) => s + o.cardCount, 0);
     }
   }
 
   useEffect(() => {
+    for (const id of originOverrideRef.current.keys()) {
+      if (!view.hand.some((card) => card.id === id))
+        originOverrideRef.current.delete(id);
+    }
     dealGameRef.current = gameCount;
     snapshotRef.current = {
       pile: view.discardPile.length,
@@ -658,9 +791,21 @@ const GameScreen = ({
   return (
     <LandscapeGuard>
       <div className="relative h-dvh w-full select-none overflow-hidden">
-        <WorldFloor scenery />
+        <WinterWorld
+          className={
+            winningThrow && impact === 'landed'
+              ? 'slam-shake slam-floor'
+              : undefined
+          }
+        />
+        <UnoBurst
+          burstKey={unoBurstKey}
+          muted={muted}
+          volume={settings.volume}
+        />
+        <TomatoThrow hit={game.skipHit} />
 
-        <div className="absolute inset-0 z-10">
+        <div data-game-table className="absolute inset-0 z-10">
           {totalGameTime !== null && (
             <GameTimer
               seconds={secondsLeft}
@@ -674,7 +819,10 @@ const GameScreen = ({
             />
           </div>
 
-          <div data-draw-deck className="absolute left-[30%] top-[10%]">
+          <div
+            data-draw-deck
+            className={`absolute left-[30%] top-[10%] ${dealing ? 'invisible' : ''}`}
+          >
             <DrawDeck
               count={view.drawPileCount}
               canDraw={canDraw && !mustDraw && !gameOver && !dealing}
@@ -683,9 +831,14 @@ const GameScreen = ({
           </div>
 
           <DrawFlights
+            dealing={dealing}
             hand={view.hand}
             opponents={seatOrder}
             gameKey={gameCount}
+            humanId={humanId}
+            swap={game.events?.find((event) => event.type === 'handsSwapped')}
+            discardId={topCardId}
+            onFirstLaunch={() => setLaunchedGame(gameCount)}
             muted={muted}
             onDealStart={onDealStart}
             onDealt={onDealt}
@@ -697,15 +850,12 @@ const GameScreen = ({
             <>
               <PlayerTile
                 {...seatFor(topSeat)}
+                playerId={topSeat.bot.id}
+                message={opponentChat[topSeat.bot.id]}
+                bubbleBeside
                 timer={timerFor(topSeat.bot.id)}
-                className="absolute left-[39%] top-[2%] z-10"
+                className="absolute left-[39%] top-[clamp(25px,3.6vw,44px)] z-10"
               />
-              <AnimatePresence>
-                {opponentBubble(
-                  topSeat.bot.id,
-                  'absolute left-[37%] top-[15%] z-20',
-                )}
-              </AnimatePresence>
               <div
                 data-deal-seat="top"
                 className="absolute left-[50%] top-[10%]"
@@ -729,15 +879,11 @@ const GameScreen = ({
             <>
               <PlayerTile
                 {...seatFor(leftSeat)}
+                playerId={leftSeat.bot.id}
+                message={opponentChat[leftSeat.bot.id]}
                 timer={timerFor(leftSeat.bot.id)}
                 className="absolute left-[5%] top-[38%] z-10"
               />
-              <AnimatePresence>
-                {opponentBubble(
-                  leftSeat.bot.id,
-                  'absolute left-[17%] top-[30%] z-20',
-                )}
-              </AnimatePresence>
               <div
                 data-deal-seat="left"
                 className="absolute left-[20%] top-[40%]"
@@ -754,15 +900,11 @@ const GameScreen = ({
             <>
               <PlayerTile
                 {...seatFor(rightSeat)}
+                playerId={rightSeat.bot.id}
+                message={opponentChat[rightSeat.bot.id]}
                 timer={timerFor(rightSeat.bot.id)}
                 className="absolute right-[5%] top-[38%] z-10"
               />
-              <AnimatePresence>
-                {opponentBubble(
-                  rightSeat.bot.id,
-                  'absolute right-[17%] top-[30%] z-20',
-                )}
-              </AnimatePresence>
               <div
                 data-deal-seat="right"
                 className="absolute right-[20%] top-[40%]"
@@ -777,16 +919,35 @@ const GameScreen = ({
 
           <div
             ref={pileRef}
-            className="absolute left-1/2 top-[48%] -translate-x-1/2 -translate-y-1/2 [--cw:clamp(60px,8vw,104px)]"
+            className={`pointer-events-none absolute left-1/2 top-[48%] z-20 -translate-x-1/2 -translate-y-1/2 [--cw:clamp(60px,8vw,104px)] ${winningThrow && impact === 'landed' ? 'slam-shake' : ''}`}
           >
-            {!dealing && (
-              <TurnPointer
-                angle={pointer.angle}
-                dx={pileCentre.dx}
-                dy={pileCentre.dy}
-              />
+            {!dealing && !winningThrow && (
+              <>
+                <TurnRing
+                  direction={view.direction}
+                  color={CARD_COLORS[view.currentColor]}
+                />
+                <TurnPointer
+                  angle={pointer.angle}
+                  dx={pileCentre.dx}
+                  dy={pileCentre.dy}
+                />
+              </>
+            )}
+            {winningThrow && impact === 'landed' && (
+              <div
+                className="absolute"
+                style={{
+                  left: `calc(var(--cw) * ${pileCentre.dx})`,
+                  top: `calc(var(--cw) * ${pileCentre.dy})`,
+                }}
+              >
+                <LastCardImpact />
+                <ChristmasGifts burst />
+              </div>
             )}
             <DiscardStack
+              onSlam={winningThrow ? onSlam : undefined}
               pile={dealing ? [] : view.discardPile}
               origins={originsRef.current}
             />
@@ -825,91 +986,74 @@ const GameScreen = ({
             data-deal-seat="you"
             className="absolute bottom-0 left-1/2 flex -translate-x-1/2 translate-y-[28%] items-end [--cw:clamp(76px,11vw,150px)]"
           >
-            <AnimatePresence>
-              {shownHand.map((card, i) => {
-                const playable =
-                  playableCardIds.has(card.id) && !gameOver && !dealing;
-                return (
-                  <motion.button
-                    key={card.id}
-                    type="button"
-                    layout={!reducedMotion}
-                    drag={playable}
-                    dragSnapToOrigin
-                    dragElastic={0.2}
-                    onDragStart={() => setDraggingId(card.id)}
-                    onDragEnd={(event, info) => {
-                      setDraggingId(null);
-                      if (info.offset.y < -80 || info.velocity.y < -500) {
-                        throwCard(card, event.currentTarget as HTMLElement);
-                      }
-                    }}
-                    whileDrag={!reducedMotion ? { scale: 1.08 } : undefined}
+            {shownHand.map((card, i) => {
+              const playable =
+                playableCardIds.has(card.id) && !gameOver && !dealing;
+              return (
+                <motion.button
+                  key={card.id}
+                  type="button"
+                  ref={(el) => {
+                    if (el) handButtons.current.set(card.id, el);
+                    else handButtons.current.delete(card.id);
+                  }}
+                  layout={reducedMotion ? false : 'position'}
+                  drag={playable}
+                  dragSnapToOrigin
+                  dragElastic={0.2}
+                  onDragStart={() => setDraggingId(card.id)}
+                  onDragEnd={(_, info) => {
+                    setDraggingId(null);
+                    if (info.offset.y < -80 || info.velocity.y < -500) {
+                      throwCard(card);
+                    }
+                  }}
+                  whileDrag={!reducedMotion ? { scale: 1.08 } : undefined}
 
-                    initial={false}
-                    animate={{ y: playable ? -18 : 0, opacity: 1 }}
-                    exit={
-                      reducedMotion
-                        ? undefined
-                        : thrownRef.current.has(card.id)
-                          ? { opacity: 0, transition: { duration: 0.08 } }
-                          : { y: -120, opacity: 0 }
-                    }
-                    whileHover={
-                      playable && !reducedMotion ? { y: -34 } : undefined
-                    }
-                    transition={{ duration: 0.2 }}
-                    onTap={() => handleCardClick(card)}
-                    disabled={!playable}
-                    aria-label={`Play ${cardLabel(card)}`}
-                    className={`block shrink-0 rounded-xl outline-none focus-visible:ring-4 focus-visible:ring-white disabled:cursor-default ${
-                      view.isYourTurn && !playable && !dealing
-                        ? 'brightness-75'
-                        : ''
-                    } ${playable ? 'cursor-grab active:cursor-grabbing' : ''}`}
-                    data-deal-slot={i}
-                    style={{
-                      visibility: i >= handHiddenFrom ? 'hidden' : undefined,
-                      marginLeft:
-                        i === 0 ? 0 : `calc(var(--cw) * -${handOverlap})`,
-                      zIndex: draggingId === card.id ? 60 : i,
-                      touchAction: playable ? 'none' : undefined,
-                    }}
-                  >
-                    <CardBase
-                      {...toCardBaseProps(card)}
-                      className="block w-(--cw)! drop-shadow-[-4px_0_6px_rgba(0,0,0,0.3)]!"
-                    />
-                  </motion.button>
-                );
-              })}
-            </AnimatePresence>
+                  initial={false}
+                  animate={{ y: playable ? -18 : 0, opacity: 1 }}
+                  whileHover={
+                    playable && !reducedMotion ? { y: -34 } : undefined
+                  }
+                  transition={{ duration: 0.2 }}
+                  onTap={() => throwCard(card)}
+                  disabled={!playable}
+                  aria-label={`Play ${cardLabel(card)}`}
+                  className={`block shrink-0 rounded-xl outline-none focus-visible:ring-4 focus-visible:ring-white disabled:cursor-default ${
+                    view.isYourTurn && !playable && !dealing
+                      ? 'brightness-75'
+                      : ''
+                  } ${playable ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                  data-deal-slot={i}
+                  style={{
+                    visibility: i >= handHiddenFrom ? 'hidden' : undefined,
+                    marginLeft:
+                      i === 0 ? 0 : `calc(var(--cw) * -${handOverlap})`,
+                    zIndex: draggingId === card.id ? 60 : i,
+                    touchAction: playable ? 'none' : undefined,
+                  }}
+                >
+                  <CardBase
+                    {...toCardBaseProps(card)}
+                    className={`block w-(--cw)! ${
+                      playable
+                        ? 'playable-glow'
+                        : 'drop-shadow-[-4px_0_6px_rgba(0,0,0,0.3)]!'
+                    }`}
+                  />
+                </motion.button>
+              );
+            })}
           </div>
 
           <div className="absolute bottom-[4%] left-[16%] z-20">
-            <AnimatePresence>
-              {chatMessage && (
-                <motion.div
-                  key={chatMessageKey}
-                  initial={
-                    reducedMotion ? false : { scale: 0.6, opacity: 0, y: 10 }
-                  }
-                  animate={{ scale: 1, opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  className="absolute bottom-full left-[-40%] mb-3 origin-bottom-left"
-                >
-                  {isEmoji(chatMessage) ? (
-                    <EmojiPop text={chatMessage} />
-                  ) : (
-                    <ChatBubble
-                      text={chatMessage}
-                      className="whitespace-nowrap"
-                    />
-                  )}
-                </motion.div>
-              )}
-            </AnimatePresence>
             <PlayerTile
+              playerId={humanId}
+              message={
+                chatMessage
+                  ? { text: chatMessage, key: chatMessageKey }
+                  : undefined
+              }
               name={user.name}
               avatar={humanAvatar}
               image={user.customProfileImage}
@@ -922,22 +1066,22 @@ const GameScreen = ({
               className="absolute -left-14 top-[30%]"
             />
             {chatOpen && (
-              <div className="absolute bottom-full left-[-60%] mb-3 flex flex-col gap-1 rounded-2xl border-2 border-[#2b7fd0] bg-white/95 p-2 shadow-lg">
-                <div className="flex gap-1 border-b-2 border-[#dff1ff] pb-1">
-                  {EMOJI_REACTIONS.map((emoji) => (
+              <div className="absolute bottom-full left-[-60%] mb-3 flex max-h-[68dvh] w-56 overflow-y-auto flex-col gap-1 rounded-2xl border-2 border-[#2b7fd0] bg-white/95 p-2 shadow-lg">
+                <div className="grid shrink-0 grid-cols-4 gap-1 border-b-2 border-[#dff1ff] pb-1">
+                  {reactions.map((reaction) => (
                     <button
-                      key={emoji}
+                      key={reaction.text}
                       type="button"
-                      aria-label={`React ${emoji}`}
+                      aria-label={`React with ${reaction.label}`}
                       onClick={() => {
-                        setChatMessage(emoji);
+                        setChatMessage(reaction.text);
                         setChatMessageKey((k) => k + 1);
                         setChatOpen(false);
-                        sendChat(emoji);
+                        sendChat(reaction.text);
                       }}
-                      className="cursor-pointer rounded-xl px-1.5 py-1 text-xl transition-transform hover:scale-125 hover:bg-[#dff1ff]"
+                      className="size-12 cursor-pointer rounded-xl p-1 transition-transform motion-safe:hover:scale-110 hover:bg-[#dff1ff]"
                     >
-                      {emoji}
+                      <EmojiReaction reaction={reaction} />
                     </button>
                   ))}
                 </div>
@@ -966,7 +1110,7 @@ const GameScreen = ({
             called={unoCalled}
             onClick={() => {
               callUno();
-              if (!muted) playSound('uno');
+              fireUnoBurst(humanId);
             }}
             disabled={
               (!view.isYourTurn && playableCardIds.size === 0) ||
@@ -1008,7 +1152,7 @@ const GameScreen = ({
                     size="md"
                     onClick={() => {
                       callUnoLate?.();
-                      if (!muted) playSound('uno');
+                      fireUnoBurst(humanId);
                     }}
                   >
                     Say UNO!
@@ -1056,6 +1200,7 @@ const GameScreen = ({
         {wildCardId && (
           <ColorPicker
             onPick={(color) => {
+              recordOrigin(wildCardId);
               play(wildCardId, color);
               setWildCardId(null);
             }}
@@ -1084,6 +1229,7 @@ const GameScreen = ({
               };
             })}
             onPick={(target) => {
+              recordOrigin(swapCardId);
               play(swapCardId, undefined, target);
               setSwapCardId(null);
             }}
@@ -1094,41 +1240,30 @@ const GameScreen = ({
           />
         )}
 
-        {gameOver && winnerName && !hideGameOver && (
-          <GameOverModal
-            won={
-              view.winningTeam !== null
-                ? view.myTeam === view.winningTeam
-                : view.winnerId === humanId
-            }
-            winnerName={winnerName}
-            winnerAvatar={winnerAvatar}
-            onHome={() =>
-              router.push(
-                tournamentId ? `/tournament/${tournamentId}` : '/menu',
-              )
-            }
-            homeLabel={tournamentId ? 'Bracket' : undefined}
-            rematch={rematch}
-          />
-        )}
+        {gameOver &&
+          (!winningThrow || impact === 'done') &&
+          winnerName &&
+          !hideGameOver && (
+            <GameOverModal
+              won={
+                view.winningTeam !== null
+                  ? view.myTeam === view.winningTeam
+                  : view.winnerId === humanId
+              }
+              winnerName={winnerName}
+              winnerAvatar={winnerAvatar}
+              onHome={() =>
+                router.push(
+                  tournamentId ? `/tournament/${tournamentId}` : '/menu',
+                )
+              }
+              homeLabel={tournamentId ? 'Bracket' : undefined}
+              rematch={rematch}
+            />
+          )}
       </div>
     </LandscapeGuard>
   );
 };
-
-/** A big emoji that pops and floats up (emoji reactions). */
-const EmojiPop = ({ text }: { text: string }) => (
-  <motion.span
-    initial={{ y: 0, scale: 0.6 }}
-    animate={{ y: -24, scale: [0.6, 1.4, 1.2] }}
-    transition={{ duration: 0.6, ease: 'easeOut' }}
-    className="block text-5xl drop-shadow-[0_4px_4px_rgba(0,0,0,0.4)]"
-    role="img"
-    aria-label={`Reaction ${text}`}
-  >
-    {text}
-  </motion.span>
-);
 
 export default GameScreen;

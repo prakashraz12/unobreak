@@ -199,11 +199,14 @@ export class MatchService {
     return this.findById(matchId);
   }
 
-  /** All FINDING team tickets besides `excludeId`, oldest first. */
-  findSearchingTeamMatches(excludeId: number) {
+  /** All FINDING tickets of `type` besides `excludeId`, oldest first. */
+  findSearchingTeamMatches(
+    excludeId: number,
+    type: MatchType = MatchType.TEAM_2V2,
+  ) {
     return this.matchRepository
       .find({
-        where: { status: MatchStatus.FINDING, type: MatchType.TEAM_2V2 },
+        where: { status: MatchStatus.FINDING, type },
         relations: { players: true },
         order: { createdAt: 'ASC' },
       })
@@ -226,7 +229,9 @@ export class MatchService {
     return all.filter((m) => {
       if (this.isExpired(m)) return false;
       const inviteOnly =
-        m.type === MatchType.TEAM_2V2 || m.type === MatchType.PRIVATE_ROOM;
+        m.type === MatchType.TEAM_2V2 ||
+        m.type === MatchType.PRIVATE_ROOM ||
+        m.type === MatchType.PARTY_SOLO;
       return (
         !inviteOnly ||
         (userId !== undefined && m.players.some((p) => p.userId === userId))
@@ -326,7 +331,11 @@ export class MatchService {
     }
     // Custom lobbies cap at a full table — inviting beyond 4 would
     // strand the invitee on a full match when they accept.
-    if (match.type === MatchType.PRIVATE_ROOM && match.players.length >= 4) {
+    if (
+      (match.type === MatchType.PRIVATE_ROOM ||
+        match.type === MatchType.PARTY_SOLO) &&
+      match.players.length >= SEATS
+    ) {
       throw new BadRequestException('The lobby is full');
     }
     if (match.type === MatchType.TEAM_2V2 && match.partnerId === null) {

@@ -7,10 +7,11 @@ import SettingsButton from '@repo/ui/settings-button';
 import UserAvatar from '../avatars/user-avatar';
 import { AVATARS } from '../avatars/presets';
 import ModeSelect from './mode-select';
+import OnlineCount from './online-count';
 import Logo from '../logo';
 import { useLoggedInUser } from '../../providers/loggedin-user';
 import { useSheet } from '../../providers/sheet-provider';
-import WorldFloor from '../floors/world-floor';
+import WinterWorld from '../floors/winter-world';
 import SoloMatchmaking from './game-type/solo-player/solo-matchmaking';
 import Team2v2Matchmaking from './game-type/team-2v2/team-2v2-matchmaking';
 import CustomMatch from './game-type/custom-match/custom-match';
@@ -27,6 +28,9 @@ const GameTableContent = () => {
 
   const [solo, setSolo] = useState(false);
   const [team, setTeam] = useState(false);
+  const [friendsMode, setFriendsMode] = useState<'TEAM_2V2' | 'PARTY_SOLO'>(
+    'TEAM_2V2',
+  );
   const [custom, setCustom] = useState(false);
   const [duel, setDuel] = useState(false);
 
@@ -73,9 +77,18 @@ const GameTableContent = () => {
     router.push('/vs-computer');
   };
 
-  if (team || (invitedMatchId !== null && invitedType === 'TEAM_2V2')) {
+  const invitedFriends =
+    invitedMatchId !== null &&
+    (invitedType === 'TEAM_2V2' || invitedType === 'PARTY_SOLO');
+  if (team || invitedFriends) {
+    const type = invitedFriends
+      ? (invitedType as 'TEAM_2V2' | 'PARTY_SOLO')
+      : friendsMode;
     return (
       <Team2v2Matchmaking
+        key={type}
+        type={type}
+        onSwitchType={invitedFriends ? undefined : setFriendsMode}
         you={avatar ?? AVATARS[0]!}
         joinMatchId={invitedMatchId ?? undefined}
         onBack={() => {
@@ -116,7 +129,7 @@ const GameTableContent = () => {
 
   return (
     <div className="relative h-dvh w-full overflow-hidden">
-      <WorldFloor />
+      <WinterWorld />
       <div className="relative z-10 flex h-full flex-col">
         <div className="flex items-center justify-between p-4">
           <Logo className="h-auto w-32 drop-shadow-[0_4px_6px_rgba(0,0,0,0.35)]" />
@@ -197,6 +210,9 @@ const GameTableContent = () => {
           onTournament={() => router.push('/tournament/new')}
           soloLoading={false}
         />
+        <div className="flex justify-end px-4 pb-3">
+          <OnlineCount />
+        </div>
       </div>
     </div>
   );

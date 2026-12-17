@@ -4,14 +4,11 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import type { Card as EngineCard } from '@repo/game-engine';
+import type { Card as EngineCard, GameEvent } from '@repo/game-engine';
 import { playSound } from '../../assets/export';
 import { toCardBaseProps } from '../../lib/engine-card';
 import CardBase from '../cards/card-base';
-import DealerMachine3D, {
-  DEALER_HANDOFF_S,
-  dealerSlotOnScreen,
-} from './game-ui/dealer-machine-3d';
+import RiffleDeck, { DEAL_POSE, SHUFFLE_S } from './game-ui/riffle-deck';
 
 gsap.registerPlugin(useGSAP);
 
@@ -27,11 +24,13 @@ const DECK_POS = { x: 0.33, y: 0.16 } as const;
 
 const DEAL_ORIGIN = { x: 0.5, y: 0.48 } as const;
 
-const DEAL_STAGGER_S = 0.3;
+// Keep the riffle and 28 flights inside the server's 10s opening grace.
+const DEAL_STAGGER_S = 0.17;
+const DEAL_LAUNCH = { scale: 1.45, ...DEAL_POSE, at: 0.08 } as const;
 
 const FLY_S = 0.62;
 
-const DRAW_STAGGER_S = 0.28;
+const DRAW_STAGGER_S = 0.2;
 
 const DECK_LAUNCH = { scale: 1, rotX: 38, rotZ: -18, at: 0 } as const;
 const TARGET: Record<Seat, { x: number; y: number; scale: number }> = {
@@ -78,18 +77,18 @@ interface Flight {
 
   slot: number;
 
-  launch: { scale: number; rotX: number; rotZ: number; at: number };
-
-  dealer?: {
-    x: number;
-    y: number;
-    rot: number;
-
-    behind: boolean;
+  launch: {
+    scale: number;
+    rotX: number;
+    rotY?: number;
+    rotZ: number;
+    at: number;
   };
+
+  opening: boolean;
+  exchange?: boolean;
 }
 
-const dealerSize = () => Math.min(Math.max(340, window.innerWidth * 0.38), 520);
 const flightCw = () => Math.min(Math.max(44, window.innerWidth * 0.06), 80);
 
 const measureSlot = (seat: Seat, slot: number) => {
@@ -102,51 +101,142 @@ const measureSlot = (seat: Seat, slot: number) => {
     x: (r.left + r.width / 2) / window.innerWidth,
     y: (r.top + r.height / 2) / window.innerHeight,
     scale: (el.offsetWidth * Number(el.dataset.scale ?? 1)) / flightCw(),
+    rotX: Number(el.dataset.rotX ?? 0),
     rotZ: Number(el.dataset.rotZ ?? 0),
     rotY: Number(el.dataset.rotY ?? 0),
   };
 };
 
-const deckCentre = () => {
-  const el = document.querySelector('[data-draw-deck]');
-  if (!el) return undefined;
-  const r = el.getBoundingClientRect();
-  return {
-    x: (r.left + r.width / 2) / window.innerWidth,
-    y: (r.top + r.height / 2) / window.innerHeight,
-  };
-};
+// Draw a card in the table's coordinate system. The browser can keep the
+// flight moving even when a turn update or a hand reflow occupies React.
+const PulledCard = ({
+  flight,
+  onDone,
+}: {
+  flight: Flight;
+  onDone: (flight: Flight) => void;
+}) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const doneRef = useRef(onDone);
+  doneRef.current = onDone;
 
-const seatAnchor = (seat: Seat) => {
-  const el = document.querySelector(`[data-deal-seat="${seat}"]`);
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  return {
-    x: (r.left + r.width / 2) / window.innerWidth,
-    y: (r.top + r.height / 2) / window.innerHeight,
-  };
+  useLayoutEffect(() => {
+    const card = ref.current;
+    const table = card?.closest('[data-game-table]');
+    const deck = table?.querySelector('[data-draw-deck]');
+    if (!card || !table || !deck) {
+      doneRef.current(flight);
+      return;
+    }
+    const start = deck.getBoundingClientRect();
+    const bounds = table.getBoundingClientRect();
+    const slots = table.querySelectorAll<HTMLElement>(
+      `[data-deal-seat="${flight.seat}"] [data-deal-slot]`,
+    );
+    const slot = slots[Math.min(flight.slot, slots.length - 1)];
+    const target = slot?.getBoundingClientRect();
+    const fallback = flight.target ?? TARGET[flight.seat];
+    const x0 = start.left + start.width / 2 - bounds.left;
+    const y0 = start.top + start.height / 2 - bounds.top;
+    const dx =
+      (target
+        ? target.left + target.width / 2 - bounds.left
+        : fallback.x * bounds.width) - x0;
+    const dy =
+      (target
+        ? target.top + target.height / 2 - bounds.top
+        : fallback.y * bounds.height) - y0;
+    const scale = slot
+      ? (slot.offsetWidth * Number(slot.dataset.scale ?? 1)) / card.offsetWidth
+      : fallback.scale;
+    const pitch = Number(slot?.dataset.rotX ?? 0);
+    const yaw = Number(slot?.dataset.rotY ?? 0);
+    const angle = Number(slot?.dataset.rotZ ?? 0);
+    const side = flight.seat === 'left' ? -1 : 1;
+    const sweep = side * Math.min(Math.abs(dy) * 0.23, bounds.width * 0.1);
+    const rise = Math.max(
+      0,
+      Math.min(
+        Math.hypot(dx, dy) * 0.22,
+        bounds.height * 0.12,
+        y0 - card.offsetWidth * 0.8,
+      ),
+    );
+    const frames = Array.from({ length: 33 }, (_, i) => {
+      const t = i / 32;
+      const arc = 4 * t * (1 - t);
+      const x = x0 + dx * t + sweep * arc;
+      const y = y0 + dy * t - rise * arc;
+      const size = 1 + (scale - 1) * t + 0.24 * arc;
+      const bank = flight.launch.rotZ * (1 - t) + angle * t + side * 14 * arc;
+      const turn = Math.min(1, Math.max(0, (t - 0.26) / 0.42));
+      const roll = flight.card
+        ? 180 * turn * turn * (3 - 2 * turn)
+        : yaw * t + side * 28 * arc;
+      return {
+        transform: `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%) scale(${size}) perspective(${400 + 120 * t}px) rotateX(${flight.launch.rotX * (1 - t)}deg) rotateZ(${bank}deg) rotateX(${pitch * t}deg) rotateY(${roll}deg)`,
+      };
+    });
+    const animation = card.animate(frames, {
+      duration: flight.card ? 800 : 590,
+      delay: flight.index * flight.stagger * 1000,
+      easing: 'cubic-bezier(.25,.08,.32,1)',
+      fill: 'both',
+    });
+    animation.id = 'draw-preview';
+    animation.onfinish = () => doneRef.current(flight);
+    return () => {
+      animation.onfinish = null;
+      animation.cancel();
+    };
+  }, [flight]);
+
+  return (
+    <div
+      ref={ref}
+      aria-hidden="true"
+      className="pointer-events-none absolute left-0 top-0 z-50 w-[clamp(44px,6vw,80px)]"
+      style={{ transformStyle: 'preserve-3d' }}
+    >
+      <div style={{ backfaceVisibility: 'hidden' }}>
+        <CardBase
+          color={null}
+          value={0}
+          faceDown
+          flat
+          className="block w-full!"
+        />
+      </div>
+      {flight.card && (
+        <div
+          className="absolute inset-0"
+          style={{ backfaceVisibility: 'hidden', transform: 'rotateY(180deg)' }}
+        >
+          <CardBase
+            {...toCardBaseProps(flight.card)}
+            flat
+            className="block w-full!"
+          />
+        </div>
+      )}
+    </div>
+  );
 };
-const aimAt = (o: { x: number; y: number }, t: { x: number; y: number }) =>
-  (Math.atan2(
-    (t.x - o.x) * window.innerWidth,
-    (t.y - o.y) * window.innerHeight,
-  ) *
-    180) /
-  Math.PI;
 
 const FlightCard = ({
   flight,
   onStarted,
+  onFirstLaunch,
   onDone,
 }: {
   flight: Flight;
   onStarted: (flight: Flight) => void;
+  onFirstLaunch: () => void;
   onDone: (flight: Flight) => void;
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
   const flipRef = useRef<HTMLDivElement>(null);
   const liftRef = useRef<HTMLDivElement>(null);
-  const shadowRef = useRef<HTMLDivElement>(null);
   const doneRef = useRef(onDone);
   doneRef.current = onDone;
 
@@ -154,16 +244,16 @@ const FlightCard = ({
     (_context, contextSafe) => {
       const el = rootRef.current;
       const flip = flipRef.current;
-      if (!el || !flip) return;
       const lift = liftRef.current;
-      const shadow = shadowRef.current;
-      if (!el || !flip || !lift || !shadow) return;
+      if (!el || !flip || !lift) return;
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const origin = flight.origin ?? DECK_POS;
       const { launch } = flight;
 
-      const flips = flight.card ? 3 : 4;
+      // A hand leaving the player starts face up and turns away in flight.
+      const faceUpAtStart =
+        flight.exchange && flight.seat !== 'you' && flight.card;
 
       gsap.set(el, {
         xPercent: -50,
@@ -171,20 +261,20 @@ const FlightCard = ({
         x: 0,
         y: 0,
         scale: launch.scale,
-        autoAlpha: 0,
+        autoAlpha: flight.exchange ? 1 : 0,
       });
       gsap.set(flip, {
         rotationX: launch.rotX,
-        rotationY: 0,
+        rotationY: faceUpAtStart ? 180 : (launch.rotY ?? 0),
         rotationZ: launch.rotZ,
-        transformPerspective: 700,
+        transformPerspective: flight.opening ? 0 : 700,
       });
       gsap.set(lift, { y: 0, scale: 1 });
-      gsap.set(shadow, { xPercent: -50, yPercent: -50, opacity: 0 });
 
       gsap
         .timeline({
-          delay: flight.index * flight.stagger,
+          delay:
+            (flight.opening ? SHUFFLE_S : 0) + flight.index * flight.stagger,
           onStart: () => onStarted(flight),
         })
         .add(
@@ -192,6 +282,7 @@ const FlightCard = ({
             const fallback = flight.target ?? TARGET[flight.seat];
             const end = measureSlot(flight.seat, flight.slot) ?? {
               ...fallback,
+              rotX: 0,
               rotZ: 0,
               rotY: 0,
             };
@@ -203,13 +294,18 @@ const FlightCard = ({
       function toss(
         dx: number,
         dy: number,
-        end: FlightTarget & { rotZ: number; rotY: number },
+        end: FlightTarget & { rotX: number; rotZ: number; rotY: number },
       ) {
-        if (!el || !flip || !lift || !shadow) return;
-        const D = FLY_S;
-        const hop = Math.min((Math.hypot(dx, dy) || 1) * 0.35, vh * 0.16);
+        if (!el || !flip || !lift) return;
+        const D = flight.exchange ? 0.46 : FLY_S;
+        const hop = Math.min(Math.hypot(dx, dy) * 0.12, vh * 0.05);
         gsap
-          .timeline({ onComplete: () => doneRef.current(flight) })
+          .timeline({
+            onStart: () => {
+              if (flight.opening && flight.index === 0) onFirstLaunch();
+            },
+            onComplete: () => doneRef.current(flight),
+          })
           .set(el, { autoAlpha: 1 })
           .addLabel('fly')
           .to(
@@ -219,69 +315,62 @@ const FlightCard = ({
               y: dy,
               scale: end.scale,
               duration: D,
-              ease: 'power1.inOut',
+              ease: flight.opening ? 'sine.inOut' : 'power1.inOut',
             },
             'fly',
           )
           .to(
             lift,
-            { y: -hop, scale: 1.18, duration: D / 2, ease: 'power2.out' },
+            {
+              // Opposite hands pass on opposite sides of the discard pile.
+              x: flight.exchange ? -dy * 0.16 : 0,
+              y: flight.exchange ? dx * 0.16 : -hop,
+              scale: 1.06,
+              duration: D / 2,
+              ease: 'sine.inOut',
+            },
             'fly',
           )
           .to(
             lift,
-            { y: 0, scale: 1, duration: D / 2, ease: 'power2.in' },
+            {
+              x: 0,
+              y: 0,
+              scale: 1,
+              duration: D / 2,
+              ease: 'sine.inOut',
+            },
             `fly+=${D / 2}`,
           )
           .to(
             flip,
             {
-              rotationX: 0,
-              rotationY: flips * 180 + end.rotY,
+              rotationX: end.rotX,
+              rotationY: (flight.seat === 'you' ? 180 : 0) + end.rotY,
               rotationZ: end.rotZ,
               duration: D,
               ease: 'power1.inOut',
             },
             'fly',
-          )
-          .fromTo(
-            shadow,
-            { opacity: 0.45, scale: 1 },
-            { opacity: 0.15, scale: 0.55, duration: D / 2, ease: 'power2.out' },
-            'fly',
-          )
-
-          .to(
-            shadow,
-            { opacity: 0, scale: 0.9, duration: D / 2, ease: 'power2.in' },
-            `fly+=${D / 2}`,
           );
       }
     },
     { scope: rootRef },
   );
 
-  const cardClass = `block w-(--cw)! ${
-    flight.seat === 'you' ? 'drop-shadow-[-4px_0_6px_rgba(0,0,0,0.3)]!' : ''
-  }`;
+  const cardClass = 'block w-(--cw)!';
 
   return (
     <div
       ref={rootRef}
-      className={`pointer-events-none absolute [--cw:clamp(44px,6vw,80px)] ${
-        flight.dealer?.behind ? 'z-20' : 'z-40'
-      }`}
+      className="pointer-events-none absolute z-40 [--cw:clamp(44px,6vw,80px)]"
       style={{
         left: `${(flight.origin ?? DECK_POS).x * 100}%`,
         top: `${(flight.origin ?? DECK_POS).y * 100}%`,
+        width: 'var(--cw)',
         visibility: 'hidden',
       }}
     >
-      <div
-        ref={shadowRef}
-        className="absolute left-1/2 top-[80%] h-[calc(var(--cw)*0.4)] w-(--cw) rounded-[50%] bg-black blur-[5px]"
-        style={{ opacity: 0 }}
-      />
       <div ref={liftRef}>
         <div
           ref={flipRef}
@@ -289,7 +378,13 @@ const FlightCard = ({
           style={{ transformStyle: 'preserve-3d' }}
         >
           <div style={{ backfaceVisibility: 'hidden' }}>
-            <CardBase color={null} value={0} faceDown className={cardClass} />
+            <CardBase
+              color={null}
+              value={0}
+              faceDown
+              flat
+              className={cardClass}
+            />
           </div>
           <div
             className="absolute inset-0"
@@ -301,10 +396,17 @@ const FlightCard = ({
             {flight.card ? (
               <CardBase
                 {...toCardBaseProps(flight.card)}
+                flat
                 className={cardClass}
               />
             ) : (
-              <CardBase color={null} value={0} faceDown className={cardClass} />
+              <CardBase
+                color={null}
+                value={0}
+                faceDown
+                flat
+                className={cardClass}
+              />
             )}
           </div>
         </div>
@@ -317,7 +419,12 @@ interface DrawFlightsProps {
   hand: EngineCard[];
   opponents: ReadonlyArray<{ id: string; cardCount: number }>;
 
+  dealing: boolean;
   gameKey: number;
+  humanId: string;
+  swap?: Extract<GameEvent, { type: 'handsSwapped' }>;
+  discardId?: string;
+  onFirstLaunch: () => void;
   muted: boolean;
 
   onDealStart?: (seat: Seat) => void;
@@ -332,7 +439,12 @@ interface DrawFlightsProps {
 const DrawFlights = ({
   hand,
   opponents,
+  dealing,
   gameKey,
+  humanId,
+  swap,
+  discardId,
+  onFirstLaunch,
   muted,
   onDealStart,
   onDealt,
@@ -342,23 +454,17 @@ const DrawFlights = ({
   const reducedMotion = useReducedMotion();
   const [flights, setFlights] = useState<Flight[]>([]);
 
-  const [dealer, setDealer] = useState<{
-    x: number;
-    y: number;
-    rot: number;
-  } | null>(null);
-
-  const [pulse, setPulse] = useState(0);
   const prevRef = useRef<{
-    hand: ReadonlySet<string>;
+    hand: readonly EngineCard[];
     counts: ReadonlyMap<string, number>;
     gameKey: number;
+    discardId?: string;
   } | null>(null);
 
   const remove = useCallback(
     (flight: Flight) => {
       setFlights((f) => f.filter((x) => x.id !== flight.id));
-      if (flight.dealer) onDealt?.(flight.seat);
+      if (flight.opening) onDealt?.(flight.seat);
       else onDrawLanded?.(flight.seat);
     },
     [onDealt, onDrawLanded],
@@ -366,11 +472,7 @@ const DrawFlights = ({
 
   const onStarted = useCallback(
     (flight: Flight) => {
-      if (!flight.dealer) return;
-      const { x, y, rot } = flight.dealer;
-      setDealer({ x, y, rot });
-      onDealStart?.(flight.seat);
-      setPulse((p) => p + 1);
+      if (flight.opening) onDealStart?.(flight.seat);
     },
     [onDealStart],
   );
@@ -378,9 +480,10 @@ const DrawFlights = ({
   useLayoutEffect(() => {
     const prev = prevRef.current;
     prevRef.current = {
-      hand: new Set(hand.map((c) => c.id)),
+      hand,
       counts: new Map(opponents.map((o) => [o.id, o.cardCount])),
       gameKey,
+      discardId,
     };
     if (reducedMotion) return;
 
@@ -401,10 +504,8 @@ const DrawFlights = ({
             const target =
               seat === 'you' ? handSlotTarget(r, r + 1) : TARGET[seat];
 
-            const rot = aimAt(DEAL_ORIGIN, seatAnchor(seat) ?? target);
-            const slot = dealerSlotOnScreen(rot, dealerSize());
             deal.push({
-              id: `deal-${seat}-${r}`,
+              id: `deal-${gameKey}-${seat}-${r}`,
               seat,
               card,
               index: deal.length,
@@ -412,17 +513,9 @@ const DrawFlights = ({
               target,
               slot: r,
 
-              origin: {
-                x: DEAL_ORIGIN.x + slot.x / window.innerWidth,
-                y: DEAL_ORIGIN.y + slot.y / window.innerHeight,
-              },
-              launch: {
-                scale: slot.width / flightCw(),
-                rotX: 62,
-                rotZ: 0,
-                at: DEALER_HANDOFF_S,
-              },
-              dealer: { ...DEAL_ORIGIN, rot, behind: slot.behind },
+              origin: DEAL_ORIGIN,
+              launch: DEAL_LAUNCH,
+              opening: true,
             });
           }
         }
@@ -433,8 +526,65 @@ const DrawFlights = ({
 
     const next: Flight[] = [];
 
-    const deck = deckCentre();
-    const added = hand.filter((c) => !prev.hand.has(c.id));
+    // A 7 can exchange two hands of identical size. Use the server event
+    // instead of inferring a draw from the change in each player's count.
+    if (swap && discardId !== prev.discardId) {
+      const seats = OPPONENT_SEATS(opponents.length);
+      const players = [
+        { id: humanId, seat: 'you' as const, cardCount: hand.length },
+        ...opponents.map((o, i) => ({ ...o, seat: seats[i]! })),
+      ];
+      const from = players.find((p) => p.id === swap.playerId);
+      const to = players.find((p) => p.id === swap.targetId);
+      if (from && to) {
+        // The DOM already holds the incoming hand. Preserve the original
+        // spacing and leave a gap for the seven on its way to the pile.
+        const outgoing = prev.hand
+          .map((card, slot) => ({ card, slot }))
+          .filter(({ card }) => card.id !== discardId);
+        for (const [source, destination] of [
+          [from, to],
+          [to, from],
+        ] as const) {
+          const { seat, cardCount } = destination;
+          for (let i = 0; i < cardCount; i++) {
+            const sent = source.seat === 'you' ? outgoing[i] : undefined;
+            const start = sent
+              ? {
+                  ...handSlotTarget(sent.slot, prev.hand.length),
+                  rotX: 0,
+                  rotZ: 0,
+                  rotY: 0,
+                }
+              : measureSlot(source.seat, i);
+            next.push({
+              id: `swap-${discardId}-${seat}-${i}`,
+              seat,
+              card: seat === 'you' ? hand[i]! : (sent?.card ?? null),
+              index: i,
+              slot: i,
+              stagger: Math.min(0.03, 0.18 / cardCount),
+              origin: start ?? TARGET[source.seat],
+              launch: {
+                scale: start?.scale ?? TARGET[source.seat].scale,
+                rotX: start?.rotX ?? 0,
+                rotY: start?.rotY,
+                rotZ: start?.rotZ ?? 0,
+                at: 0.13,
+              },
+              opening: false,
+              exchange: true,
+            });
+          }
+        }
+        next.forEach((f) => onDrawStart?.(f.seat));
+        setFlights((f) => [...f, ...next]);
+        return;
+      }
+    }
+
+    const previousIds = new Set(prev.hand.map((card) => card.id));
+    const added = hand.filter((c) => !previousIds.has(c.id));
     added.forEach((card, i) => {
       const slot = hand.length - added.length + i;
       next.push({
@@ -445,8 +595,8 @@ const DrawFlights = ({
         stagger: DRAW_STAGGER_S,
         target: handSlotTarget(slot, hand.length),
         slot,
-        origin: deck,
         launch: DECK_LAUNCH,
+        opening: false,
       });
     });
     opponents.forEach((o, i) => {
@@ -459,8 +609,8 @@ const DrawFlights = ({
           index: added.length + k,
           stagger: DRAW_STAGGER_S,
           slot: o.cardCount - gained + k,
-          origin: deck,
           launch: DECK_LAUNCH,
+          opening: false,
         });
       }
     });
@@ -469,42 +619,61 @@ const DrawFlights = ({
       setFlights((f) => [...f, ...next]);
       if (!muted) playSound('cardPull');
     }
-  }, [hand, opponents, gameKey, muted, reducedMotion]);
+  }, [
+    hand,
+    opponents,
+    gameKey,
+    muted,
+    reducedMotion,
+    swap,
+    discardId,
+    humanId,
+  ]);
 
+  // If the opening times out in a background tab, retire its unfinished
+  // deck and flights before the next turn starts.
+  const visibleFlights = dealing ? flights : flights.filter((f) => !f.opening);
+  const lastDeal = visibleFlights.filter((flight) => flight.opening).at(-1);
   return (
     <>
       <AnimatePresence>
-        {dealer && flights.some((f) => f.dealer) && (
+        {!reducedMotion && lastDeal && (
           <motion.div
-            key="dealer"
-            className="pointer-events-none absolute z-30"
+            key={gameKey}
+            className="pointer-events-none absolute z-30 [--cw:clamp(44px,6vw,80px)]"
             style={{
-              left: `${dealer.x * 100}%`,
-              top: `${dealer.y * 100}%`,
+              left: `${DEAL_ORIGIN.x * 100}%`,
+              top: `${DEAL_ORIGIN.y * 100}%`,
               x: '-50%',
               y: '-50%',
+              width: `calc(var(--cw) * ${4 * DEAL_LAUNCH.scale})`,
             }}
-            initial={{ scale: 0, opacity: 0 }}
+            initial={{ scale: 0.8, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
-            exit={{ scale: 0, opacity: 0 }}
-            transition={{ type: 'spring', stiffness: 280, damping: 22 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18, ease: 'easeOut' }}
           >
-            <DealerMachine3D
-              aim={dealer.rot}
-              pulse={pulse}
-              className="aspect-square w-[clamp(340px,38vw,520px)]"
+            <RiffleDeck
+              returnAt={
+                SHUFFLE_S + lastDeal.index * DEAL_STAGGER_S + DEAL_LAUNCH.at
+              }
             />
           </motion.div>
         )}
       </AnimatePresence>
-      {flights.map((flight) => (
-        <FlightCard
-          key={flight.id}
-          flight={flight}
-          onStarted={onStarted}
-          onDone={remove}
-        />
-      ))}
+      {visibleFlights.map((flight) =>
+        flight.opening || flight.exchange ? (
+          <FlightCard
+            key={flight.id}
+            flight={flight}
+            onStarted={onStarted}
+            onFirstLaunch={onFirstLaunch}
+            onDone={remove}
+          />
+        ) : (
+          <PulledCard key={flight.id} flight={flight} onDone={remove} />
+        ),
+      )}
     </>
   );
 };

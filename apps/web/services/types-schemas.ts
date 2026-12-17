@@ -103,7 +103,7 @@ export type UserListResponseDTO = {
 export type Match = {
   players: User[];
   status: 'FINDING' | 'JOINED' | 'CANCELLED';
-  type: 'SOLO' | 'TEAM_2V2' | 'PRIVATE_ROOM';
+  type: 'SOLO' | 'TEAM_2V2' | 'PRIVATE_ROOM' | 'PARTY_SOLO';
   partnerId: number | null;
   /** The ticket's creator (users.id); null only on legacy rows. */
   creatorId: number | null;

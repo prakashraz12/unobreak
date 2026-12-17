@@ -88,9 +88,11 @@ const MatchInviteBanner = () => {
               {invite.from.name} invites you to a{' '}
               {invite.type === 'TEAM_2V2'
                 ? '2v2 match'
-                : invite.type === 'TOURNAMENT'
-                  ? 'tournament'
-                  : 'custom match'}
+                : invite.type === 'PARTY_SOLO'
+                  ? 'solo match'
+                  : invite.type === 'TOURNAMENT'
+                    ? 'tournament'
+                    : 'custom match'}
               {invites.length > 1 && ` (+${invites.length - 1} more)`}
             </span>
             <button
