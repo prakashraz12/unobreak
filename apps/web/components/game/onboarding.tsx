@@ -2,7 +2,9 @@
 import { useRef, useState } from 'react';
 import Script from 'next/script';
 import TextButton from '@repo/ui/text-button';
-import RedFloor from '../floors/red-floor';
+import { Icicles, SnowCap } from '@repo/ui/frost';
+import WinterWorld from '../floors/winter-world';
+import SantaHat from '../avatars/santa-hat';
 import Logo from '../logo';
 import TextInput from '../inputs/text-input';
 import { useUserControllerCreateUser } from '../../services/queries-components';
@@ -159,15 +161,19 @@ const Onboarding = () => {
         src="https://accounts.google.com/gsi/client"
         strategy="lazyOnload"
       />
-      <RedFloor />
+      <WinterWorld />
       <div className="relative z-10 flex items-center justify-center p-4">
         <Logo className="h-auto w-32 drop-shadow-[0_4px_6px_rgba(0,0,0,0.35)]" />
       </div>
 
       <div className="relative z-10 flex-1 overflow-y-auto px-4 py-10">
         <div className="mx-auto flex min-h-full w-full max-w-lg flex-col justify-center">
-          <div className="flex w-full flex-col items-center gap-6 rounded-3xl border-4 border-[#6b2f00] bg-linear-to-b from-[#b5741a]/85 to-[#7c4a04]/85 px-8 py-10 shadow-[inset_0_3px_0_rgba(255,214,31,0.35),0_8px_0_#3d1f00,0_16px_24px_rgba(0,0,0,0.4)] backdrop-blur-sm">
-            <h1 className="font-display text-4xl font-black uppercase italic tracking-wide text-white [paint-order:stroke_fill] [text-shadow:0_3px_0_#6b2f00] [-webkit-text-stroke:6px_#6b2f00]">
+          <div className="relative flex w-full flex-col items-center gap-6 rounded-3xl border-4 border-[#0b4a7a] bg-linear-to-b from-[#2b7fd0]/80 to-[#123f86]/85 px-8 py-10 shadow-[inset_0_3px_0_rgba(255,255,255,0.35),0_8px_0_#082c55,0_16px_24px_rgba(0,0,0,0.4)] backdrop-blur-md">
+            <SnowCap className="-top-5! h-7!" />
+            <h1 className="relative font-display text-4xl font-black uppercase italic tracking-wide text-white [paint-order:stroke_fill] [text-shadow:0_3px_0_#0b4a7a] [-webkit-text-stroke:6px_#0b4a7a]">
+              <span className="absolute -left-5 -top-1 block h-8 w-14 -rotate-6">
+                <SantaHat />
+              </span>
               Welcome
             </h1>
 
@@ -221,7 +227,7 @@ const Onboarding = () => {
 
             <div className="flex w-full max-w-sm items-center gap-4">
               <div className="h-0.5 flex-1 rounded bg-white/40" />
-              <span className="font-display text-sm font-black uppercase italic tracking-wide text-white [text-shadow:0_2px_0_#6b2f00]">
+              <span className="font-display text-sm font-black uppercase italic tracking-wide text-white [text-shadow:0_2px_0_#0b4a7a]">
                 or
               </span>
               <div className="h-0.5 flex-1 rounded bg-white/40" />
@@ -230,8 +236,10 @@ const Onboarding = () => {
             <button
               type="button"
               onClick={handleGoogle}
-              className="flex h-14 w-full max-w-sm cursor-pointer items-center justify-center gap-3 rounded-xl border-4 border-[#6b2f00] bg-linear-to-b from-white to-[#fde9a8] px-8 text-lg font-bold text-[#6b2f00] shadow-[0_4px_0_#6b2f00,0_8px_10px_rgba(0,0,0,0.3)] transition-transform hover:scale-105 active:translate-y-1 active:scale-95 active:shadow-[0_1px_0_#6b2f00,0_3px_6px_rgba(0,0,0,0.35)]"
+              className="relative flex h-14 w-full max-w-sm cursor-pointer items-center justify-center gap-3 rounded-xl border-4 border-[#0b4a7a] bg-linear-to-b from-white via-[#e4f7ff] to-[#9fdcf8] px-8 text-lg font-bold text-[#0b4a7a] shadow-[inset_0_-4px_0_#6cbbe8,0_4px_0_#0b4a7a,0_8px_10px_rgba(0,0,0,0.3)] transition-transform hover:scale-105 active:translate-y-1 active:scale-95 active:shadow-[0_1px_0_#0b4a7a,0_3px_6px_rgba(0,0,0,0.35)]"
             >
+              <SnowCap />
+              <Icicles />
               <GoogleIcon />
               Continue with Google
             </button>

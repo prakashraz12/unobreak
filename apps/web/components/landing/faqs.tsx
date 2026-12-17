@@ -21,6 +21,8 @@ export const FAQS = [
   },
 ];
 
+import { SnowCap } from '@repo/ui/frost';
+
 export default function LandingFaqs() {
   return (
     <section className="relative w-full bg-[#cdeef9] px-6 pb-20 pt-4 sm:px-10">
@@ -32,11 +34,12 @@ export default function LandingFaqs() {
           {FAQS.map((faq) => (
             <details
               key={faq.q}
-              className="group rounded-2xl border-4 border-[#2e7d1e] bg-white/90 shadow-[0_4px_0_#2e7d1e,0_8px_14px_rgba(0,0,0,0.2)] transition-colors open:bg-white"
+              className="group relative rounded-2xl border-4 border-[#0b4a7a] bg-linear-to-b from-white to-[#e6f7ff] shadow-[0_4px_0_#0b4a7a,0_8px_14px_rgba(0,0,0,0.2)] transition-colors open:bg-white"
             >
               <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 font-display text-base font-black uppercase italic tracking-wide text-[#0d3d55] marker:hidden sm:text-lg [&::-webkit-details-marker]:hidden">
+                <SnowCap />
                 {faq.q}
-                <span className="relative isolate inline-flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border-[3px] border-[#6b2f00] bg-linear-to-b from-[#fff48a] via-[#ffd61f] to-[#f5a300] font-display text-xl font-black italic text-white shadow-[inset_0_-3px_0_#c46a00,inset_0_1px_0_#fff6b0,0_3px_0_#6b2f00] [paint-order:stroke_fill] [text-shadow:0_2px_0_#6b2f00] [-webkit-text-stroke:4px_#6b2f00] transition-transform duration-150 group-active:translate-y-0.5 before:absolute before:inset-x-2 before:top-0.5 before:-z-10 before:h-2/5 before:rounded-lg before:bg-linear-to-b before:from-white/85 before:to-white/0">
+                <span className="relative isolate inline-flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border-[3px] border-[#0b4a7a] bg-linear-to-b from-[#effcff] via-[#8fdcfa] to-[#3ba6e4] font-display text-xl font-black italic text-white shadow-[inset_0_-3px_0_#1f78bd,inset_0_1px_0_#fff,0_3px_0_#0b4a7a] [paint-order:stroke_fill] [text-shadow:0_2px_0_#0b4a7a] [-webkit-text-stroke:4px_#0b4a7a] transition-transform duration-150 group-active:translate-y-0.5 before:absolute before:inset-x-2 before:top-0.5 before:-z-10 before:h-2/5 before:rounded-lg before:bg-linear-to-b before:from-white/85 before:to-white/0">
                   <span className="group-open:hidden">+</span>
                   <span className="hidden group-open:block">×</span>
                 </span>
